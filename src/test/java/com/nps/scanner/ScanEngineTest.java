@@ -261,4 +261,40 @@ class ScanEngineTest {
         assertTrue(stats.duration().toMillis() < 20_000);
     }
 
+    @Test
+    void aFailingProgressRendererCannotStopTheScan() throws Exception {
+        List<Integer> ports = List.of(TestServers.freeTcpPort());
+        ScanOptions options = ScanOptions.builder()
+                .technique(ScanTechnique.TCP_CONNECT)
+                .timeoutMs(300)
+                .readTimeoutMs(400)
+                .threads(2)
+                .rateLimit(0)
+                .discovery(DiscoveryMode.NONE)
+                .build();
+        ScanLease lease = repository.open(new ScanRequest(List.of(target), ports, options,
+                "127.0.0.1", "1 port"));
+        ScanEngine engine = new ScanEngine(new ScanRequest(List.of(target), ports, options,
+                "127.0.0.1", "1 port"), new ScanControl(), lease, new ScanListener() {
+            @Override
+            public void onProgress(ScanProgress progress) {
+                throw new IllegalStateException("renderer failed");
+            }
+        }, new ServiceDetector(200, 200), new SecurityAnalyzer(), null, false);
+        ScanStats stats = engine.run();
+        lease.finish(stats.status(), stats.openPorts(), stats.closedPorts(),
+                stats.filteredPorts(), stats.errorPorts(), stats.finishedAt());
+        lease.flush();
+
+        assertEquals(ScanStatus.COMPLETED, stats.status(),
+                "a progress renderer failure must not change the scan outcome");
+        assertEquals(1, stats.completedProbes());
+        assertEquals(1, repository.count(scanId(stats, lease)));
+    }
+
+    private static long scanId(ScanStats stats, ScanLease lease) {
+        assertTrue(stats.completedProbes() > 0);
+        return lease.scanId();
+    }
+
 }
