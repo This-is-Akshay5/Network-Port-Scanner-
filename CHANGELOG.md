@@ -42,6 +42,8 @@ removed; 1.0.2–1.0.5 databases still open and migrate in place.
   growth.
 - `ProgressRenderTest` (4): elapsed time and ratio, unreliable ETA, no colour,
   degenerate snapshot.
+- `ScanEngineTest` gains one regression where the progress renderer throws: the
+  scan still completes and its result is stored.
 - `RawFallbackTest` (5): available backend, missing prerequisite, explicit
   fallback provenance, invalid fallback value, socket techniques.
 - `TargetTest` (4): reverse name never replaces the hostname, missing reverse
