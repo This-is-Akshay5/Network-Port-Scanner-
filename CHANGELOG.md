@@ -3,6 +3,46 @@
 Remaining release-evidence gaps. No CLI command, report format or stored scan was
 removed; 1.0.2–1.0.5 databases still open and migrate in place.
 
+### Live verification infrastructure and interactive menu (2026-12-05)
+
+#### Fixed
+
+- **The interactive menu had no automated coverage and no multicast entries.**
+  `InteractiveMenu` now reads through a `MenuInput` abstraction: production keeps
+  the JLine terminal, tests drive every selection, default, validation error, EOF,
+  Ctrl+C and dispatcher failure deterministically. Entries 12 and 13 run mDNS and
+  SSDP discovery through the same `scan --discover --multicast` command as the CLI,
+  so the menu no longer lacks a capability the CLI has. A dispatcher failure and a
+  non-zero exit code return to the menu instead of ending it.
+- **A raw IPv6 or loopback target produced the wrong error on a host without
+  capture rights.** `ScanCommand` probed the capture backend before parsing the
+  targets, so "permission denied" hid the accurate unsupported-target
+  diagnosis. Target parsing and the target-specific checks now run first,
+  `RawScanner` exposes the shared `ipv6Unsupported`/`loopbackUnsupported`
+  factories (used by both the CLI pre-check and `scan`), and an explicit
+  `--fallback tcp-connect` still applies and is recorded as `tcp-connect`.
+  Verified locally: both targets exit 3 with the documented message and the
+  TCP Connect alternative. `RawUnsupportedTargetTest` (3) covers it.
+- **`nps doctor` could not describe what multicast discovery needs.** It now
+  reports multicast membership capability per interface (up, multicast support,
+  non-loopback, address family) without sending any traffic, and names the reason
+  when no usable interface exists. Raw IPv6 and raw loopback are reported as
+  unsupported by this backend next to TCP Connect, instead of an unqualified
+  "not available" list.
+
+#### Added
+
+- `scripts/integration-live.sh` and `scripts/live_responders.py`: an opt-in Linux
+  namespace harness with a real listening TCP service, a closed port, an
+  iptables-filtered port, a UDP echo, an mDNS responder and an SSDP responder. It
+  runs real SYN/ACK/FIN/NULL/XMAS/UDP scans and real mDNS/SSDP queries and exits
+  0 (verified), 77 (BLOCKED with the exact prerequisite) or 1 (failed).
+- A manual, privileged `.github/workflows/raw-live.yml` job runs that harness; a
+  BLOCKED precondition fails the job on purpose so the missing requirement stays
+  visible instead of turning green.
+- `InteractiveMenuTest` (13), `MulticastCapabilityTest` (8) and
+  `RawBackendStatusTest` (2).
+
 ### Feature completion (2026-12-05)
 
 #### Fixed

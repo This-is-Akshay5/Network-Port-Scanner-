@@ -10,10 +10,16 @@ import java.util.List;
  * interface, an unsupported link type and insufficient privileges. A successful
  * probe only proves that a capture handle can be opened; a complete live raw scan
  * is verified separately (see docs/RAW_VERIFICATION.md).
+ *
+ * <p>{@code ipv6Supported} and {@code loopbackSupported} describe this backend's
+ * implementation, not the host: raw IPv6 needs NDP next-hop resolution and IPv6
+ * pseudo-header checksums, and raw loopback needs DLT_NULL framing, so both are
+ * always false for the Pcap4J Ethernet backend. TCP Connect remains available for
+ * those targets. The capability report must never present them as working.
  */
 public record RawBackendStatus(Kind kind, String libpcapVersion, String interfaceName,
                                String detail, String prerequisite, List<String> interfaces,
-                               boolean ipv6Supported) {
+                               boolean ipv6Supported, boolean loopbackSupported) {
 
     /** Distinguishable raw backend outcomes. */
     public enum Kind {
@@ -46,20 +52,24 @@ public record RawBackendStatus(Kind kind, String libpcapVersion, String interfac
 
     public static RawBackendStatus unavailable(Kind kind, String detail, String prerequisite,
                                                List<String> interfaces) {
-        return new RawBackendStatus(kind, null, null, detail, prerequisite, interfaces, false);
+        return new RawBackendStatus(kind, null, null, detail, prerequisite, interfaces,
+                false, false);
     }
 
     public static RawBackendStatus available(String version, String iface, String detail,
                                             List<String> interfaces) {
         return new RawBackendStatus(Kind.AVAILABLE, version, iface, detail, "", interfaces,
-                false);
+                false, false);
     }
 
     public String summary() {
         if (available()) {
             return "available (libpcap " + libpcapVersion + ", interface " + interfaceName
-                    + "; IPv4 only; capture handle opened, live scan not verified here)";
+                    + "; raw IPv4 TCP only; raw IPv6 unsupported by this backend; raw loopback"
+                    + " unsupported by this backend; capture handle opened, live scan not"
+                    + " verified here)";
         }
-        return kind.label() + ": " + detail;
+        return kind.label() + ": " + detail
+                + " (raw IPv6 and raw loopback are unsupported by this backend)";
     }
 }

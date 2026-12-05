@@ -1,34 +1,85 @@
-# Manual live raw packet verification
+# Live raw packet, multicast and loopback verification
 
 Raw packet scanning sends real Ethernet/IPv4/TCP segments on a privileged capture
-interface. That cannot be exercised on a CI runner or an unprivileged terminal, so
-NPS keeps it out of the automated suite and documents an explicit manual procedure.
+interface. mDNS and SSDP discovery need a multicast-capable link. Neither can be
+exercised on an unprivileged terminal or on every CI runner, so NPS keeps both out
+of the default automated suite and documents two explicit procedures: an automated
+Linux harness and a manual one.
 
-**Do not report raw scanning as verified until every step below actually succeeded,
-and only on networks you own or are authorised to test.**
+**Do not report raw scanning or live multicast as verified until the steps below
+actually succeeded, and only on networks you own or are authorised to test.**
 
-## What this verifies
+## Current status in this repository checkout
 
-1. The capture handle opens and the interface uses Ethernet framing.
-2. A SYN probe reaches a host you control and its SYN/ACK or RST is classified.
-3. ACK, FIN, NULL and XMAS probes send the documented flag sets.
-4. Live results match the flag byte asserted by `TcpProbeTest`.
-5. ICMP errors are correlated with the correct probe.
-6. Response correlation ignores frames from other hosts.
+| Capability | Status | Evidence |
+| --- | --- | --- |
+| Raw packet construction | Verified | `TcpProbeTest`, `RawPacketTest` |
+| Raw live send/receive (IPv4) | **BLOCKED on the macOS build host** — BPF access denied (`/dev/bpf0`) | `nps doctor`; harness not run here |
+| Raw IPv6 scanning | **UNSUPPORTED by this backend** (NDP next-hop resolution and IPv6 pseudo-header checksums are not implemented) | rejected before scanning with the accurate message and exit 3; `nps doctor` |
+| Raw loopback scanning | **UNSUPPORTED by this backend** (loopback does not use Ethernet framing; `DLT_NULL`) | rejected before scanning with the accurate message and exit 3; `nps doctor` |
+| Live mDNS/SSDP discovery | **BLOCKED on the macOS build host** — `No route to host` from the real multicast join | real CLI and real interactive terminal; `nps doctor` reports membership capability only |
+| Interactive menu | Automated tests PASS **and** a real terminal session PASS | `InteractiveMenuTest` + manual run below |
 
-## Prerequisites
+A blocked capability is reported as **BLOCKED — NOT VERIFIED**, never as a pass.
+
+## Automated Linux harness
+
+`scripts/integration-live.sh` builds an isolated topology and runs the scanner's
+real code paths against real servers:
+
+- two network namespaces (`nps-live-probe`, `nps-live-target`) joined by a veth
+  link (`10.211.55.1/24` ↔ `10.211.55.2/24`);
+- target port `8000`: listening TCP service (`python3 -m http.server`) → open;
+- target port `8001`: no listener → the kernel answers RST → closed;
+- target port `8002`: `iptables -A INPUT -p tcp --dport 8002 -j DROP` → filtered;
+- target port `9999`: UDP echo → open; port `9998`: no listener → closed;
+- real mDNS responder (`224.0.0.251:5353`, DNS wire format) and real SSDP
+  responder (`239.255.255.250:1900`, M-SEARCH/HTTP) in the target namespace.
+
+It then runs the scanner's own binary:
+
+```bash
+# Preconditions: Linux, root (CAP_NET_ADMIN + CAP_NET_RAW), iproute2,
+# iptables, python3, ping, libpcap, and the shaded JAR.
+mvn -B -DskipTests package
+sudo ./scripts/integration-live.sh
+```
+
+Expected classification for each live technique:
+
+| Technique | 8000 | 8001 | 8002 |
+| --- | --- | --- | --- |
+| `syn` | open | closed | filtered |
+| `ack` | unfiltered | unfiltered | filtered |
+| `fin` | open\|filtered | closed | (not asserted; silence is inconclusive) |
+| `null` | — | closed | — |
+| `xmas` | — | closed | — |
+| `udp` (9999/9998) | open | closed | — |
+
+The script exits `0` when every live check passed, `77` when a prerequisite or
+capability is **BLOCKED** (the reason is printed), and `1` when a live check
+failed. The JSON report of every scan is kept and matched against those expected
+states; a missing row is a failure, not a timeout excuse.
+
+The manual, privileged job `live-netns` in `.github/workflows/raw-live.yml` runs
+the same script on `ubuntu-24.04`. It is opt-in and never part of the required CI
+signal. A BLOCKED precondition fails that job on purpose.
+
+## Manual procedure
+
+### Prerequisites
 
 - A target host on the same Ethernet segment that you control, with a known open
-  port (for example a local HTTP server on `192.0.2.10:8080`) and a known closed
-  port.
+  port (for example a local HTTP server on `192.0.2.10:8080`), a known closed
+  port and, ideally, a firewalled port.
 - libpcap (macOS/Linux) or Npcap in WinPcap API-compatible mode (Windows).
 - Capture privileges:
-  - macOS: `sudo chgrp access_bpf /dev/bpf*`, add your user to `access_bpf`, log out
-    and back in, or run with `sudo`.
+  - macOS: `sudo chgrp access_bpf /dev/bpf*`, add your user to the `access_bpf`
+    group, log out and back in, or run with `sudo`.
   - Linux: run as root or grant `CAP_NET_RAW`/`CAP_NET_ADMIN`.
   - Windows: run the terminal as Administrator.
 
-## Procedure
+### Raw scans
 
 ```bash
 # 1. Confirm the backend really is usable.
@@ -56,13 +107,64 @@ sudo nps scan --target <target> --ports <open> --scan-type xmas \
 
 # 6. Confirm the limitation message for a raw IPv6 target (exit code 3).
 nps scan --target 2001:db8::1 --ports 80 --scan-type syn; echo "exit=$?"
+
+# 7. Confirm the loopback limitation and the supported alternative.
+nps scan --target 127.0.0.1 --ports 1 --scan-type syn; echo "exit=$?"
+nps scan --target 127.0.0.1 --ports 1 --scan-type tcp-connect
 ```
 
-Record the exact commands, their output and the tcpdump capture. If any step cannot
-run, report it as **not verified** rather than assumed.
+### Live multicast (mDNS and SSDP)
+
+```bash
+# The interface must be up, support multicast and have an address.
+nps doctor   # Multicast discovery / Capability: available / Interfaces: <iface>
+
+# Send a real mDNS PTR query for _services._dns-sd._udp.local.
+nps scan --discover --multicast mdns --interface <iface> --timeout 5000
+
+# Send a real SSDP M-SEARCH (MAN: "ssdp:discover", MX: 1).
+nps scan --discover --multicast ssdp --interface <iface> --timeout 5000
+```
+
+Verify that each command prints at least one response (`Responses: N`, `N > 0`)
+from a real service address. Without a multicast-enabled link, the command reports
+the exact failing requirement; record that as **BLOCKED**, not as a pass.
+
+### Interactive menu
+
+```bash
+# Automated: every selection, default, validation error, EOF, Ctrl+C and
+# dispatcher failure is exercised deterministically by InteractiveMenuTest.
+./scripts/run.sh   # no arguments starts the numbered menu
+```
+
+A real terminal session was run on this host (a JLine console, not simulated
+streams) and covered: the full menu, an invalid selection (`unknown selection:
+99` is reported and the menu returns), `8` history (rows show fallback
+provenance), `12` mDNS (the real multicast join failed with `No route to host`,
+the exact reason and exit code 3 were printed, and the menu returned) and `0`
+exit (process exit code 0). A full walk of every entry in every terminal type
+(Windows Terminal, a Linux TTY, `TERM=dumb`, a narrow window, Ctrl+C at each
+prompt) is still required before claiming manual verification of all of them.
+
+## Raw IPv6 and loopback
+
+The Pcap4J Ethernet backend in this project implements IPv4 only. Raw IPv6 would
+need ICMPv6 neighbour discovery for next-hop resolution, IPv6 extension-header
+parsing and the pseudo-header TCP checksum; raw loopback would need `DLT_NULL`
+framing and a different MAC/ARP path. Neither is implemented, so both are
+**UNSUPPORTED ON THIS BACKEND**, rejected before any packet is sent, and reported
+that way by `nps doctor`. TCP Connect (and UDP scanning for IPv6) remains the
+supported alternative, and the error message says so without ever substituting it
+silently.
 
 ## What is covered without privileges
 
 `TcpProbeTest` builds the same frames `RawScanner` sends and asserts the flag byte,
-ports, addresses, sequence number, header lengths and both checksums. That proves the
-packet construction, not that live capture works on a particular host.
+ports, addresses, sequence number, header lengths and both checksums.
+`RawClassifier` unit tests cover the technique/response matrix, including the
+open|filtered and filtered|unknown states. `MulticastDiscoveryTest` covers the
+mDNS/SSDP wire formats, bounded parsing, compression-loop rejection, deduplication
+and protocol validation. `MulticastCapabilityTest` covers the interface capability
+classification. That proves packet construction and validation, not that live
+capture or live multicast works on a particular host.

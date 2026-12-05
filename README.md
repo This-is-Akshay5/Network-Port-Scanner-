@@ -19,9 +19,10 @@ This release is explicit about what was shown to work and where.
 | TCP connect scan | Implemented, unit-tested, integration-tested (loopback fixtures) |
 | UDP scan | Implemented, unit-tested, integration-tested (loopback fixtures) |
 | Raw SYN/ACK/FIN/NULL/XMAS packet construction | Implemented, unit-tested (outgoing frames + checksums) |
-| Raw live send/receive | Not verified in this release: the build host denies BPF capture |
+| Raw live send/receive | Automated harness (`scripts/integration-live.sh`: Linux namespaces, veth, real services); **not run in this environment** (macOS denies BPF), manual procedure remains in `docs/RAW_VERIFICATION.md` |
 | Scoped IPv6 targets | Implemented, unit-tested |
-| Raw IPv6 scanning | Unsupported (rejected before scanning) |
+| Raw IPv6 scanning | Unsupported by this backend (NDP/checksum work not implemented; rejected before scanning with `--scan-type tcp-connect` suggested) |
+| Raw loopback scanning | Unsupported by this backend (loopback does not use Ethernet framing; TCP Connect suggested) |
 | Service detection (banners, HTTP, TLS, MySQL, PostgreSQL, Redis, Docker, Elasticsearch, memcached, RDP) | Implemented, integration-tested on loopback |
 | TLS certificate inspection | Implemented, integration-tested with keytool fixtures |
 | Security analysis (protocol-aware) | Implemented, unit-tested |
@@ -33,7 +34,9 @@ This release is explicit about what was shown to work and where.
 | Live progress (percent, states, rate, elapsed, ETA) | Implemented, unit-tested (`ProgressRenderTest`, `ElapsedTimerTest`); elapsed uses a monotonic clock |
 | Explicit raw-to-connect fallback (`--fallback tcp-connect`) | Implemented, unit-tested (`RawFallbackTest`); requested and actual techniques are stored separately |
 | Probe plan, operation ceiling and `--max-duration` | Implemented, unit-tested; deadline closes active sockets |
-| Multicast discovery (mDNS/SSDP) | Implemented, bounded packet/validation unit-tested; **live multicast not verified** here |
+| Multicast discovery (mDNS/SSDP) | Implemented, bounded packet/validation unit-tested; live queries verified by the automated Linux harness (or reported BLOCKED); **live multicast not verified in this environment** |
+| Multicast capability reporting | Implemented (`MulticastCapability`); `nps doctor` reports membership capability without sending traffic |
+| Interactive menu | Automated navigation/validation/cancellation tests (`InteractiveMenuTest`); a manual terminal session is still required before claiming manual verification |
 | Multicast command operation budget | Implemented, unit-tested (`MulticastBudget`: group requests, reply count, reply bytes; planned/actual printed) |
 | Discovery deadline regression | Implemented, unit-tested (`DiscoveryDeadlineTest`: blocked probe, sockets closed, workers cancelled, target unchecked) |
 | Resource lifecycle audit | Documented in `docs/RESOURCE_LIFECYCLE.md` (owner, registration, timeout, cancellation, closure path and regression test per resource) |
@@ -99,6 +102,14 @@ all runtime dependencies, so it can be copied anywhere Java 21 is installed.
 Tests use loopback TCP/UDP/HTTP/TLS fixtures with ephemeral ports. They never
 contact a public website, and raw packet tests build and parse frames in memory, so
 they run without libpcap or privileges.
+
+Live raw and multicast verification is separate and opt-in:
+`./scripts/integration-live.sh` builds an isolated Linux veth topology with a
+listening TCP service, a closed port, a firewall-filtered port, a UDP echo, an
+mDNS responder and an SSDP responder, then runs real SYN/ACK/FIN/NULL/XMAS/UDP
+scans and mDNS/SSDP queries. It exits 0 (verified), 77 (BLOCKED, with the exact
+missing prerequisite) or 1 (a live check failed). It is never part of the default
+Maven build; `.github/workflows/raw-live.yml` runs it in a manual privileged job.
 
 ## Quick start
 
@@ -200,7 +211,8 @@ explicitly, otherwise it is inferred from `--scan-type`. See
 IPv6 targets with a raw technique are rejected before the scan starts with a clear
 message pointing at `--scan-type tcp-connect`. IPv6 TCP connect and UDP scanning are
 fully supported. Loopback interfaces are not supported for raw scanning, because they
-do not use Ethernet framing.
+do not use Ethernet framing. `nps doctor` states both as unsupported by this
+implementation, together with the mDNS/SSDP multicast membership report.
 
 ## Raw networking prerequisites
 
@@ -466,7 +478,7 @@ is extracted and rebuilt from the extracted source as part of verification.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — packages, data flow and design choices
 - [docs/SCAN_TECHNIQUES.md](docs/SCAN_TECHNIQUES.md) — what each technique observes
 - [docs/USAGE.md](docs/USAGE.md) — recipes for common tasks
-- [docs/RAW_VERIFICATION.md](docs/RAW_VERIFICATION.md) — manual live raw packet procedure
+- [docs/RAW_VERIFICATION.md](docs/RAW_VERIFICATION.md) — live raw/multicast procedure and automated harness
 - [SECURITY.md](SECURITY.md) — security policy, privacy and local data handling
 - [CHANGELOG.md](CHANGELOG.md) — release notes
 - [CONTRIBUTING.md](CONTRIBUTING.md) — build, test and evidence rules
