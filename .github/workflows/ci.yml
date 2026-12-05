@@ -211,8 +211,14 @@ jobs:
             throw "The launcher must preserve a non-zero exit code"
           }
 
-          Write-Host "Launcher exit code preserved: $LASTEXITCODE"
-          Remove-Item -Recurse -Force $space
+          $launcherCode = $LASTEXITCODE
+          Write-Host "Launcher exit code preserved: $launcherCode"
+          Remove-Item -Recurse -Force $space -ErrorAction Stop
+
+          # GitHub wraps a pwsh step with `exit $LASTEXITCODE`, so the
+          # deliberately non-zero code asserted above would fail the step even
+          # though the check passed. End explicitly after cleanup.
+          exit 0
 
       - name: Upload JAR and SBOM
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
