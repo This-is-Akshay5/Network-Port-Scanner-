@@ -25,12 +25,12 @@ public final class CliArgs {
             "read-timeout", "retries", "threads", "rate", "state", "service", "severity", "host",
             "port-range", "output", "format", "scan-id", "first", "second", "interface", "limit",
             "max-targets", "dns-timeout", "color", "log-level", "set", "resume", "technique",
-            "udp-payload", "config", "max-probes", "max-duration", "multicast");
+            "udp-payload", "config", "max-probes", "max-duration", "multicast", "fallback");
 
     private static final Set<String> FLAG_OPTIONS = Set.of(
             "no-ping", "ipv4", "ipv6", "service-detection", "banner-grab", "open-only", "verbose",
             "help", "overwrite", "yes", "version", "discover", "reset", "json",
-            "allow-large-scan");
+            "allow-large-scan", "reverse-dns");
 
     private final String command;
     private final Map<String, List<String>> values = new LinkedHashMap<>();

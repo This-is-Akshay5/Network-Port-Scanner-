@@ -43,8 +43,10 @@ public final class XmlExporter implements Exporter {
             writer.write("<nps-report schema=\"nps-report-v1\">");
             writer.newLine();
             writer.write("  <scan id=\"" + scan.id() + "\" status=\"" + escape(scan.status().label())
-                    + "\" scanType=\"" + escape(scan.technique()) + "\" protocol=\""
-                    + escape(scan.protocol()) + "\">");
+                    + "\" scanType=\"" + escape(scan.technique()) + "\" requestedScanType=\""
+                    + escape(scan.requestedTechnique()) + "\" fallbackApplied=\""
+                    + scan.fallbackApplied() + "\" protocol=\"" + escape(scan.protocol())
+                    + "\">");
             writer.newLine();
             element(writer, 4, "targetSpec", scan.targetSpec());
             element(writer, 4, "portSpec", scan.portSpec());
@@ -61,6 +63,7 @@ public final class XmlExporter implements Exporter {
                         + "\">");
                 writer.newLine();
                 element(writer, 6, "hostname", target.hostname());
+                element(writer, 6, "reverseHostname", target.reverseName());
                 element(writer, 6, "status", target.status());
                 element(writer, 6, "evidence", target.evidence());
                 writer.write("    </target>");

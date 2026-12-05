@@ -76,6 +76,8 @@ public final class HelpText {
                 .append(System.lineSeparator());
         sb.append("  --multicast <proto>    With --discover: mdns or ssdp multicast discovery.")
                 .append(System.lineSeparator());
+        sb.append("  --reverse-dns           Resolve PTR names for targets (opt-in; adds latency)")
+                .append(System.lineSeparator());
         sb.append(System.lineSeparator());
 
         sb.append("PORTS").append(System.lineSeparator());
@@ -100,6 +102,10 @@ public final class HelpText {
         sb.append("  --max-duration <s>     Overall deadline for scans, --discover and --multicast;")
                 .append(System.lineSeparator());
         sb.append("  --interface <name>     Capture interface for raw scanning")
+                .append(System.lineSeparator());
+        sb.append("  --fallback <mode>      With a raw scan type: tcp-connect to continue when")
+                .append(System.lineSeparator());
+        sb.append("                         libpcap/Npcap or capture privileges are unavailable")
                 .append(System.lineSeparator());
         sb.append("  --service-detection   Detect services and versions from evidence")
                 .append(System.lineSeparator());
@@ -154,6 +160,12 @@ public final class HelpText {
         sb.append("  capture privileges. NPS reports the missing prerequisite and exits; it never")
                 .append(System.lineSeparator());
         sb.append("  silently switches to a socket technique. Raw scanning supports IPv4 only.")
+                .append(System.lineSeparator());
+        sb.append("  --fallback tcp-connect is explicit: scan metadata and every report keep the")
+                .append(System.lineSeparator());
+        sb.append("  requested and actual techniques separate, and connect results are never")
+                .append(System.lineSeparator());
+        sb.append("  labelled as SYN/FIN/NULL/XMAS results.")
                 .append(System.lineSeparator());
         sb.append("  Raw TCP results are never proof of a listening service for FIN/NULL/XMAS.")
                 .append(System.lineSeparator());

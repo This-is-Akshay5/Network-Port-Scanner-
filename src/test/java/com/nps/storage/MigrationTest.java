@@ -90,8 +90,8 @@ class MigrationTest {
         Path path = temp.resolve("fresh.db");
         try (Database database = new Database(path)) {
             database.migrate();
-            assertEquals(List.of(1, 2), database.appliedMigrations());
-            assertEquals(2, database.schemaVersion());
+            assertEquals(List.of(1, 2, 3), database.appliedMigrations());
+            assertEquals(3, database.schemaVersion());
             assertEquals("wal", database.journalMode());
             assertTrue(database.integrityCheck().size() == 1
                     && "ok".equalsIgnoreCase(database.integrityCheck().get(0)));
@@ -116,12 +116,15 @@ class MigrationTest {
                 "DROP INDEX IF EXISTS idx_findings_confidence",
                 "DELETE FROM schema_version",
                 "INSERT INTO schema_version(version) VALUES (1)",
-                "PRAGMA user_version = 0");
+                "PRAGMA user_version = 0",
+                // Simulate a genuine 1.x file: the later columns did not exist yet.
+                "ALTER TABLE scan_targets DROP COLUMN reverse_name",
+                "ALTER TABLE scans DROP COLUMN requested_technique");
 
         try (Database database = new Database(path)) {
             database.migrate();
-            assertEquals(2, database.schemaVersion());
-            assertEquals(List.of(1, 2), database.appliedMigrations());
+            assertEquals(3, database.schemaVersion());
+            assertEquals(List.of(1, 2, 3), database.appliedMigrations());
             ScanRepository repository = new ScanRepository(database);
             assertTrue(repository.scan(scanId).isPresent());
             assertEquals(1, repository.results(scanId, ResultFilter.all()).size());
@@ -152,6 +155,9 @@ class MigrationTest {
                 "DROP TABLE IF EXISTS schema_migrations",
                 "DROP INDEX IF EXISTS idx_results_protocol",
                 "PRAGMA user_version = 1",
+                // Simulate a genuine 1.x file: migrations 2 and 3 run again.
+                "ALTER TABLE scan_targets DROP COLUMN reverse_name",
+                "ALTER TABLE scans DROP COLUMN requested_technique",
                 // An index and a table share a namespace, so migration 2 cannot run.
                 "CREATE TABLE idx_results_protocol (conflict TEXT)");
 
@@ -164,7 +170,7 @@ class MigrationTest {
         exec(path, "DROP TABLE idx_results_protocol");
         try (Database database = new Database(path)) {
             database.migrate();
-            assertEquals(2, database.schemaVersion());
+            assertEquals(3, database.schemaVersion());
         }
         assertEquals(101, storedScans(path), "scan history must survive a failed migration");
     }

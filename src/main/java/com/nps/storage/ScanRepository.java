@@ -106,8 +106,8 @@ public final class ScanRepository implements AutoCloseable {
         String optionsJson = encodeRequest(request);
         String sql = """
                 INSERT INTO scans(started_at, status, technique, protocol, target_spec, port_spec,
-                                  total_targets, total_ports, options_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  total_targets, total_ports, options_json, requested_technique)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         try (PreparedStatement statement = database.connection().prepareStatement(sql,
                 Statement.RETURN_GENERATED_KEYS)) {
@@ -120,6 +120,7 @@ public final class ScanRepository implements AutoCloseable {
             statement.setInt(7, request.targets().size());
             statement.setInt(8, request.ports().size());
             statement.setString(9, optionsJson);
+            statement.setString(10, request.requestedTechnique().id());
             statement.executeUpdate();
             try (ResultSet keys = statement.getGeneratedKeys()) {
                 if (!keys.next()) {
@@ -135,10 +136,12 @@ public final class ScanRepository implements AutoCloseable {
     synchronized void writeTarget(ScanLease lease, Target target, String status, String evidence) {
         requireActive(lease);
         String sql = """
-                INSERT INTO scan_targets(scan_id, original, address, family, hostname, status, evidence)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO scan_targets(scan_id, original, address, family, hostname, reverse_name,
+                                         status, evidence)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(scan_id, address) DO UPDATE SET
-                    status = excluded.status, evidence = excluded.evidence
+                    reverse_name = excluded.reverse_name, status = excluded.status,
+                    evidence = excluded.evidence
                 """;
         try (PreparedStatement statement = database.connection().prepareStatement(sql)) {
             statement.setLong(1, lease.scanId());
@@ -146,8 +149,9 @@ public final class ScanRepository implements AutoCloseable {
             statement.setString(3, target.address().getHostAddress());
             statement.setString(4, target.family().name());
             statement.setString(5, target.hostname());
-            statement.setString(6, status);
-            statement.setString(7, evidence);
+            statement.setString(6, target.reverseName());
+            statement.setString(7, status);
+            statement.setString(8, evidence);
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new StorageException("cannot record scan target: " + e.getMessage(), e);
@@ -335,7 +339,7 @@ public final class ScanRepository implements AutoCloseable {
         String sql = """
                 SELECT id, started_at, finished_at, status, technique, protocol, target_spec,
                        port_spec, total_targets, total_ports, open_ports, closed_ports,
-                       filtered_ports, error_ports, options_json
+                       filtered_ports, error_ports, options_json, requested_technique
                 FROM scans ORDER BY id DESC LIMIT ?
                 """;
         List<ScanRecord> records = new ArrayList<>();
@@ -356,7 +360,7 @@ public final class ScanRepository implements AutoCloseable {
         String sql = """
                 SELECT id, started_at, finished_at, status, technique, protocol, target_spec,
                        port_spec, total_targets, total_ports, open_ports, closed_ports,
-                       filtered_ports, error_ports, options_json
+                       filtered_ports, error_ports, options_json, requested_technique
                 FROM scans WHERE id = ?
                 """;
         try (PreparedStatement statement = database.connection().prepareStatement(sql)) {
@@ -385,7 +389,8 @@ public final class ScanRepository implements AutoCloseable {
                 result.getLong("closed_ports"),
                 result.getLong("filtered_ports"),
                 result.getLong("error_ports"),
-                result.getString("options_json"));
+                result.getString("options_json"),
+                result.getString("requested_technique"));
     }
 
     public synchronized List<ScanResult> results(long scanId, com.nps.models.ResultFilter filter) {
@@ -481,8 +486,8 @@ public final class ScanRepository implements AutoCloseable {
 
     public synchronized List<TargetRow> targets(long scanId) {
         String sql = """
-                SELECT original, address, family, hostname, status, evidence FROM scan_targets
-                WHERE scan_id = ? ORDER BY address
+                SELECT original, address, family, hostname, reverse_name, status, evidence
+                FROM scan_targets WHERE scan_id = ? ORDER BY address
                 """;
         List<TargetRow> targets = new ArrayList<>();
         try (PreparedStatement statement = database.connection().prepareStatement(sql)) {
@@ -491,7 +496,8 @@ public final class ScanRepository implements AutoCloseable {
                 while (rows.next()) {
                     targets.add(new TargetRow(rows.getString("original"), rows.getString("address"),
                             rows.getString("family"), rows.getString("hostname"),
-                            rows.getString("status"), rows.getString("evidence")));
+                            rows.getString("reverse_name"), rows.getString("status"),
+                            rows.getString("evidence")));
                 }
             }
         } catch (SQLException e) {
@@ -501,12 +507,22 @@ public final class ScanRepository implements AutoCloseable {
     }
 
     public record TargetRow(String original, String address, String family, String hostname,
-                            String status, String evidence) {
+                            String reverseName, String status, String evidence) {
+
+        public TargetRow {
+            reverseName = reverseName == null || reverseName.isBlank() ? null : reverseName;
+        }
+
+        /** Backward-compatible constructor without a reverse name. */
+        public TargetRow(String original, String address, String family, String hostname,
+                         String status, String evidence) {
+            this(original, address, family, hostname, null, status, evidence);
+        }
 
         public Target toTarget() {
             try {
                 InetAddress resolved = InetAddress.getByName(address);
-                return new Target(original, hostname, resolved);
+                return new Target(original, hostname, resolved, reverseName);
             } catch (UnknownHostException e) {
                 throw new StorageException("stored target address is invalid: " + address, e);
             }

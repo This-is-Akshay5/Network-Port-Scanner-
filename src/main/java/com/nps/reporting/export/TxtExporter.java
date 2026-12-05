@@ -43,6 +43,11 @@ public final class TxtExporter implements Exporter {
             writer.newLine();
             writer.write(pad("Scan type", 24) + " : " + scan.technique() + " (" + scan.protocol() + ")");
             writer.newLine();
+            if (scan.fallbackApplied()) {
+                writer.write(pad("Requested type", 24) + " : " + scan.requestedTechnique()
+                        + " (unavailable; results below are " + scan.technique() + ")");
+                writer.newLine();
+            }
             writer.write(pad("Ports", 24) + " : " + scan.portSpec());
             writer.newLine();
             writer.write(pad("Started", 24) + " : " + scan.startedAt());
@@ -58,6 +63,11 @@ public final class TxtExporter implements Exporter {
                 if (!"scanned".equals(target.status())) {
                     writer.write(pad("Discovery", 24) + " : " + target.original() + " -> "
                             + target.status() + " (" + target.evidence() + ")");
+                    writer.newLine();
+                }
+                if (target.reverseName() != null) {
+                    writer.write(pad("Reverse name", 24) + " : " + target.address() + " -> "
+                            + target.reverseName());
                     writer.newLine();
                 }
             }

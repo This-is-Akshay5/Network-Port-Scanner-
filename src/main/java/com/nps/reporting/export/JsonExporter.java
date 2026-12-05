@@ -48,6 +48,8 @@ public final class JsonExporter implements Exporter {
         scanNode.put("finishedAt", scan.finishedAt() == null ? null : scan.finishedAt().toString());
         scanNode.put("status", scan.status().label());
         scanNode.put("scanType", scan.technique());
+        scanNode.put("requestedScanType", scan.requestedTechnique());
+        scanNode.put("fallbackApplied", scan.fallbackApplied());
         scanNode.put("protocol", scan.protocol());
         scanNode.put("targetSpec", scan.targetSpec());
         scanNode.put("portSpec", scan.portSpec());
@@ -61,6 +63,7 @@ public final class JsonExporter implements Exporter {
             node.put("address", target.address());
             node.put("family", target.family());
             node.put("hostname", target.hostname());
+            node.put("reverseHostname", target.reverseName());
             node.put("status", target.status());
             node.put("evidence", target.evidence());
         }

@@ -3,6 +3,54 @@
 Remaining release-evidence gaps. No CLI command, report format or stored scan was
 removed; 1.0.2–1.0.5 databases still open and migrate in place.
 
+### Feature completion (2026-12-05)
+
+#### Fixed
+
+- **The DNS pool could grow without limit.** `DnsResolver` used
+  `Executors.newCachedThreadPool`, so every slow or malicious name could add a
+  thread. It now runs a fixed worker set (8 by default) with a bounded queue
+  (256) and an abort policy: a submission beyond both limits is rejected with a
+  saturation error instead of growing the pool, each lookup is bounded by its
+  timeout and cancelled when it expires, and `close()` drains the pool. Reverse
+  lookups use the same bounds and return no name instead of failing a scan.
+  `--dns-timeout` is now configuration-only; `scan` no longer accepts (and
+  therefore no longer ignores) it.
+- **Reverse DNS was implemented but never used.** `--reverse-dns` resolves each
+  target once, keeps the original hostname and address, and adds the PTR name to
+  the summary and the txt/json/xml reports. Failure, timeout and saturation
+  never fail the scan. Schema migration 3 adds `scan_targets.reverse_name`.
+- **Elapsed time used the wall clock and was not shown.** Progress now shows
+  percent, completed/planned probes, open/closed/uncertain ports, rate, elapsed
+  time and ETA. Elapsed comes from `ElapsedTimer` (`System.nanoTime()`), the ETA
+  is `--` when the rate is unstable, and a renderer failure cannot stop a scan.
+- **A raw scan could only fail when the backend was unusable.**
+  `--fallback tcp-connect` is an explicit opt-in. The requested and actual
+  techniques are stored separately (`scans.requested_technique`, migration 3),
+  shown as `syn -> tcp-connect (fallback)` by `history`, the summary and the
+  reports, and connect results are never labelled as raw results.
+- **`nps doctor` did not list native dependencies or unavailable features.** It
+  now reports pcap4j/libpcap status and the features this platform cannot provide
+  (raw IPv6, loopback raw scanning, non-Ethernet MAC discovery).
+
+#### Added tests
+
+- `DnsResolverTest` (10): worker/queue bounds, saturation rejection, timeout,
+  interrupted caller, shutdown, forward/reverse cache, family filtering, PTR
+  success, missing PTR and reverse timeout.
+- `ElapsedTimerTest` (3): monotonic elapsed, backwards clock clamp, monotonic
+  growth.
+- `ProgressRenderTest` (4): elapsed time and ratio, unreliable ETA, no colour,
+  degenerate snapshot.
+- `RawFallbackTest` (5): available backend, missing prerequisite, explicit
+  fallback provenance, invalid fallback value, socket techniques.
+- `TargetTest` (4): reverse name never replaces the hostname, missing reverse
+  name, scope id stripping, requested/actual technique separation.
+- `ReportProvenanceTest` (4): JSON, XML and txt provenance plus the stable CSV
+  schema.
+- `MigrationTest` now verifies migrations `1, 2, 3` and builds genuinely old
+  fixtures by dropping the new columns before migrating.
+
 ### Fixed
 
 - **A discovery socket closed by cancellation/expiry was reported as an

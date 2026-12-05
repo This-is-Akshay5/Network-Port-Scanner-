@@ -25,6 +25,13 @@ public final class Summary {
                 + " in " + stats.durationText());
         out.println(TerminalOutput.kv("Targets", stats.scannedTargets() + " scanned, "
                 + stats.unresponsiveTargets() + " unresponsive"));
+        out.println(TerminalOutput.kv("Scan type", stats.techniqueText()));
+        if (stats.fallbackApplied()) {
+            out.println(ansi.yellow("! ") + "the requested " + stats.requestedTechnique()
+                    + " scan could not run; these results are " + stats.technique()
+                    + " results and are never reported as " + stats.requestedTechnique()
+                    + " results");
+        }
         out.println(TerminalOutput.kv("Probes", stats.completedProbes() + "/" + stats.totalProbes()
                 + " (" + stats.skippedProbes() + " skipped)"));
         out.println(TerminalOutput.kv("Network operations", stats.actualOperations()
@@ -50,6 +57,19 @@ public final class Summary {
             }
         }
         out.println(TerminalOutput.kv("Open ports", ports.isEmpty() ? "none" : ports.toString()));
+        StringBuilder hosts = new StringBuilder();
+        for (var row : context.repository().targets(scanId)) {
+            if (row.reverseName() == null) {
+                continue;
+            }
+            if (!hosts.isEmpty()) {
+                hosts.append("; ");
+            }
+            hosts.append(row.address()).append(" -> ").append(row.reverseName());
+        }
+        if (!hosts.isEmpty()) {
+            out.println(TerminalOutput.kv("Reverse names", hosts.toString()));
+        }
         List<Finding> findings = context.repository().findings(scanId, ResultFilter.all());
         out.println(TerminalOutput.kv("Findings", SecurityAnalyzer.summarize(findings)));
         if (!findings.isEmpty()) {

@@ -33,7 +33,7 @@ public final class HistoryCommand {
                     Long.toString(record.id()),
                     record.startedAt().toString(),
                     record.status().label(),
-                    record.technique() + "/" + record.protocol(),
+                    record.techniqueText() + "/" + record.protocol(),
                     Integer.toString(record.totalTargets()),
                     Integer.toString(record.totalPorts()),
                     Long.toString(record.openPorts()),

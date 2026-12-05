@@ -93,6 +93,9 @@ public final class ScanEngine {
 
     public ScanStats run() {
         Instant started = Instant.now();
+        // Elapsed time and ETA use a monotonic clock; wall-clock instants are
+        // still recorded in the stored scan metadata.
+        ElapsedTimer elapsedTimer = new ElapsedTimer();
         ScanOptions options = request.options();
         ScanTechnique technique = options.technique();
         Protocol protocol = technique.protocol();
@@ -177,10 +180,10 @@ public final class ScanEngine {
         }
 
         if (terminal()) {
-            return finish(deadlineOrCancellation(), technique, protocol, targets.size(),
-                    aliveTargets.size(), unresponsive, totalProbes, started, rawCapability,
-                    plan.networkOperations(), runtime.acquired(), plannedDiscovery,
-                    discoveryRuntime.acquired());
+            return finish(deadlineOrCancellation(), request.requestedTechnique().id(), technique,
+                    protocol, targets.size(), aliveTargets.size(), unresponsive, totalProbes,
+                    started, rawCapability, plan.networkOperations(), runtime.acquired(),
+                    plannedDiscovery, discoveryRuntime.acquired());
         }
 
         ThreadFactory tickerFactory = runnable -> {
@@ -191,7 +194,7 @@ public final class ScanEngine {
         ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor(tickerFactory);
         ticker.scheduleAtFixedRate(() -> {
             try {
-                listener.onProgress(snapshot(totalProbes, started));
+                listener.onProgress(snapshot(totalProbes, elapsedTimer));
             } catch (RuntimeException ignored) {
                 // A progress renderer must never break the scan.
             }
@@ -219,9 +222,10 @@ public final class ScanEngine {
                 : control.isCancelled() ? ScanStatus.CANCELLED
                 : control.isExpired() ? ScanStatus.PARTIAL
                 : interrupted ? ScanStatus.INTERRUPTED : ScanStatus.COMPLETED;
-        return finish(status, technique, protocol, targets.size(), aliveTargets.size(), unresponsive,
-                totalProbes, started, rawCapability, plannedOperations, actualOperations,
-                plannedDiscovery, discoveryRuntime.acquired());
+        return finish(status, request.requestedTechnique().id(), technique, protocol,
+                targets.size(), aliveTargets.size(), unresponsive, totalProbes, started,
+                rawCapability, plannedOperations, actualOperations, plannedDiscovery,
+                discoveryRuntime.acquired());
     }
 
     /**
@@ -449,10 +453,11 @@ public final class ScanEngine {
         }
     }
 
-    private ScanStats finish(ScanStatus status, ScanTechnique technique, Protocol protocol,
-                             int totalTargets, int scannedTargets, int unresponsive, long totalProbes,
-                             Instant started, String rawCapability, long plannedOperations,
-                             long actualOperations, long plannedDiscovery, long actualDiscovery) {
+    private ScanStats finish(ScanStatus status, String requestedTechnique, ScanTechnique technique,
+                             Protocol protocol, int totalTargets, int scannedTargets,
+                             int unresponsive, long totalProbes, Instant started,
+                             String rawCapability, long plannedOperations, long actualOperations,
+                             long plannedDiscovery, long actualDiscovery) {
         long skippedFinal = Math.max(skipped.get(), totalProbes - completed.get());
         Instant finished = Instant.now();
         ScanStatus finalStatus = persistenceError.get() == null ? status : ScanStatus.FAILED;
@@ -460,13 +465,13 @@ public final class ScanEngine {
                 scannedTargets, unresponsive, totalProbes, completed.get(), open.get(), closed.get(),
                 filtered.get(), errors.get(), skippedFinal, started, finished,
                 warnings, rawCapability, plannedOperations, actualOperations,
-                plannedDiscovery, actualDiscovery);
+                plannedDiscovery, actualDiscovery, requestedTechnique);
         listener.onComplete(stats);
         return stats;
     }
 
-    private ScanProgress snapshot(long totalProbes, Instant started) {
-        Duration elapsed = Duration.between(started, Instant.now());
+    private ScanProgress snapshot(long totalProbes, ElapsedTimer elapsedTimer) {
+        Duration elapsed = elapsedTimer.elapsed();
         long done = completed.get();
         double seconds = Math.max(0.001, elapsed.toMillis() / 1000.0);
         return new ScanProgress(totalProbes, done, open.get(), closed.get(), filtered.get(),

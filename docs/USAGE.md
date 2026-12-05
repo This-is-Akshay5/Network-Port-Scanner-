@@ -9,9 +9,12 @@ All examples assume the JAR is available as `nps` (for example
 nps doctor
 ```
 
-`doctor` prints the OS and architecture, the Java version, whether libpcap/Npcap is
-loadable, whether raw capture works, which interface would be used, the database path and
-its writability, and the effective configuration. Run it before blaming a scan.
+`doctor` prints the OS and architecture, the Java version, IPv4/IPv6 availability,
+whether libpcap/Npcap is loadable, the capture privilege outcome and its
+prerequisite, which interface would be used, native dependency status, the features
+that are unavailable on this platform (raw IPv6, loopback raw scanning), the database
+path and its writability, and the effective configuration. Run it before blaming a
+scan.
 
 ## Inventory a subnet
 
@@ -32,6 +35,22 @@ nps scan --target example.com --ipv6 --ports 80,443
 
 Without `--ipv4`/`--ipv6` all resolved addresses are scanned. IPv6 literal targets are
 scanned directly without DNS.
+
+## Add reverse DNS names (opt-in)
+
+```bash
+nps scan --target 10.0.0.10,10.0.0.11 --ports 22,80 --reverse-dns
+```
+
+Each target is looked up once through the bounded DNS pool. The original hostname
+and address stay intact; the PTR name is only added presentation data and appears in
+the summary and in txt/json/xml reports. A missing record, a timeout or a saturated
+pool leaves the target unchanged and never fails the scan. Reverse DNS is off by
+default because it adds latency.
+
+DNS lookups are bounded: a fixed worker pool with a bounded queue, one timeout per
+lookup and an explicit saturation error. Set the timeout with
+`nps config --set dns-timeout=3000`; `scan` does not accept `--dns-timeout`.
 
 ## Save a repeatable baseline
 
@@ -140,8 +159,18 @@ sudo nps scan --target 192.168.1.10 --ports 1-1024 --scan-type syn --interface e
 
 Raw scanning is IPv4 + Ethernet only. Loopback interfaces and IPv6 targets are
 rejected before any probe is sent (`--scan-type syn` on an IPv6 target exits with
-code 3 and the exact reason). The backend never downgrades to `tcp-connect`: a
-missing libpcap/Npcap or capture privilege fails with platform-specific steps.
+code 3 and the exact reason). The backend never downgrades silently: a missing
+libpcap/Npcap or capture privilege fails with platform-specific steps unless the
+fallback is explicit.
+
+```bash
+nps scan --target 192.168.1.10 --ports 1-1024 --scan-type syn --fallback tcp-connect
+```
+
+With `--fallback tcp-connect` NPS prints the reason and continues with TCP connect.
+`nps history` and every report show `syn -> tcp-connect (fallback)`; the requested
+and actual techniques stay separate and connect results are never labelled as SYN
+results. Any other fallback value is a usage error.
 
 | Technique | Flags sent | Reply interpretation |
 | --- | --- | --- |
