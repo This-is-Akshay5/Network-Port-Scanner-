@@ -188,6 +188,13 @@ class MigrationTest {
         }
         assertTrue(java.util.Arrays.equals(before, java.nio.file.Files.readAllBytes(path)),
                 "a corrupt database must not be modified during a failed open");
+        if (System.getProperty("os.name", "").toLowerCase().contains("win")) {
+            // Windows refuses to delete a file with an open handle: this is the
+            // regression check for the connection leaked by a failed open.
+            java.nio.file.Files.deleteIfExists(path);
+            assertFalse(java.nio.file.Files.exists(path),
+                    "a failed open must not keep the corrupt database locked");
+        }
     }
 
     @Test

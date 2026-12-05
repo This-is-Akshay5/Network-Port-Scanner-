@@ -25,6 +25,26 @@ removed; 1.0.2–1.0.5 databases still open and migrate in place.
   joined group, at most 4096 accepted replies, at most 8 MiB of accepted reply
   bytes and one command deadline. Dropped replies are counted and printed, and
   the planned maximum plus the operations actually acquired are printed.
+- **The discovery phase could finish up to 1 ms before the scan deadline.**
+  `DiscoveryService` rebuilt its phase deadline from
+  `ScanControl.remainingMillis()`, which truncates to whole milliseconds, and
+  `awaitProbe` sliced with the same truncation. Discovery could therefore
+  return "not checked" while the control was still `RUNNING` and never expire
+  it. The phase now uses the authoritative absolute
+  `ScanControl.deadlineNanos()` and nanosecond slices;
+  `DiscoveryDeadlineTest` is the regression check.
+- **A failed database open leaked its SQLite connection.** When the first
+  `PRAGMA` failed (for example on a corrupt file), the `Database` constructor
+  threw without closing the connection it had just opened. On Windows that open
+  handle blocked `@TempDir` cleanup. The constructor now closes the partially
+  opened connection, keeps the original exception and attaches a cleanup failure
+  as suppressed; `MigrationTest` deletes the corrupt database on Windows as the
+  regression check.
+- **`AppConfigTest` asserted a macOS-only identity.**
+  `assertEquals(isMac(), isMac() || isWindows() || isLinux())` can only pass
+  on macOS, so the suite failed on Linux and Windows. It now asserts exactly
+  one supported family on the host, and verifies detection and data-directory
+  selection for macOS, Windows and Linux with deterministic platform inputs.
 
 ### Added tests
 

@@ -22,11 +22,21 @@ public final class PlatformInfo {
     private final String javaVendor;
 
     public PlatformInfo() {
-        this.osName = System.getProperty("os.name", "unknown");
-        this.osVersion = System.getProperty("os.version", "unknown");
-        this.arch = System.getProperty("os.arch", "unknown");
-        this.javaVersion = System.getProperty("java.version", "unknown");
-        this.javaVendor = System.getProperty("java.vendor", "unknown");
+        this(System.getProperty("os.name", "unknown"),
+                System.getProperty("os.version", "unknown"),
+                System.getProperty("os.arch", "unknown"),
+                System.getProperty("java.version", "unknown"),
+                System.getProperty("java.vendor", "unknown"));
+    }
+
+    /** Visible for tests: detects an explicit platform instead of the host. */
+    PlatformInfo(String osName, String osVersion, String arch, String javaVersion,
+                 String javaVendor) {
+        this.osName = osName == null || osName.isBlank() ? "unknown" : osName;
+        this.osVersion = osVersion == null ? "unknown" : osVersion;
+        this.arch = arch == null || arch.isBlank() ? "unknown" : arch;
+        this.javaVersion = javaVersion == null ? "unknown" : javaVersion;
+        this.javaVendor = javaVendor == null ? "unknown" : javaVendor;
     }
 
     public static PlatformInfo current() {
@@ -54,16 +64,28 @@ public final class PlatformInfo {
     }
 
     public boolean isWindows() {
-        return osName.toLowerCase(Locale.ROOT).contains("win");
+        return isWindowsOs(osName);
     }
 
     public boolean isMac() {
-        String lower = osName.toLowerCase(Locale.ROOT);
-        return lower.contains("mac") || lower.contains("darwin");
+        return isMacOs(osName);
     }
 
     public boolean isLinux() {
-        return osName.toLowerCase(Locale.ROOT).contains("linux");
+        return isLinuxOs(osName);
+    }
+
+    private static boolean isWindowsOs(String name) {
+        return name.toLowerCase(Locale.ROOT).contains("win");
+    }
+
+    private static boolean isMacOs(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.contains("mac") || lower.contains("darwin");
+    }
+
+    private static boolean isLinuxOs(String name) {
+        return name.toLowerCase(Locale.ROOT).contains("linux");
     }
 
     public boolean isArm() {
@@ -81,26 +103,35 @@ public final class PlatformInfo {
      * variable, which keeps tests and portable installs away from the user profile.
      */
     public Path dataDirectory() {
-        String override = System.getenv("NPS_HOME");
-        if (override != null && !override.isBlank()) {
-            return Paths.get(override).toAbsolutePath().normalize();
+        return dataDirectory(Paths.get(System.getProperty("user.home", ".")), osName,
+                System.getenv("APPDATA"), System.getenv("XDG_DATA_HOME"),
+                System.getenv("NPS_HOME"));
+    }
+
+    /**
+     * Visible for tests: the data directory from explicit home and environment
+     * values, so directory selection can be verified deterministically for
+     * macOS, Windows and Linux on any host.
+     */
+    static Path dataDirectory(Path home, String osName, String appData, String xdgDataHome,
+                              String npsHome) {
+        if (npsHome != null && !npsHome.isBlank()) {
+            return Paths.get(npsHome).toAbsolutePath().normalize();
         }
-        Path home = Paths.get(System.getProperty("user.home", ".")).toAbsolutePath().normalize();
-        if (isMac()) {
-            return home.resolve("Library").resolve("Application Support").resolve("NPS");
+        Path base = home.toAbsolutePath().normalize();
+        if (isMacOs(osName)) {
+            return base.resolve("Library").resolve("Application Support").resolve("NPS");
         }
-        if (isWindows()) {
-            String appData = System.getenv("APPDATA");
+        if (isWindowsOs(osName)) {
             if (appData != null && !appData.isBlank()) {
                 return Paths.get(appData).toAbsolutePath().normalize().resolve("NPS");
             }
-            return home.resolve("AppData").resolve("Roaming").resolve("NPS");
+            return base.resolve("AppData").resolve("Roaming").resolve("NPS");
         }
-        String xdg = System.getenv("XDG_DATA_HOME");
-        if (xdg != null && !xdg.isBlank()) {
-            return Paths.get(xdg).toAbsolutePath().normalize().resolve("nps");
+        if (xdgDataHome != null && !xdgDataHome.isBlank()) {
+            return Paths.get(xdgDataHome).toAbsolutePath().normalize().resolve("nps");
         }
-        return home.resolve(".local").resolve("share").resolve("nps");
+        return base.resolve(".local").resolve("share").resolve("nps");
     }
 
     public Path databasePath() {

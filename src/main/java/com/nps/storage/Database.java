@@ -152,19 +152,44 @@ public final class Database implements AutoCloseable {
         } catch (IOException e) {
             throw new StorageException("cannot create database directory: " + e.getMessage(), e);
         }
+        Connection opened = null;
         try {
-            this.connection = DriverManager.getConnection("jdbc:sqlite:" + this.path);
-            this.connection.setAutoCommit(true);
-            try (Statement statement = connection.createStatement()) {
+            opened = DriverManager.getConnection("jdbc:sqlite:" + this.path);
+            opened.setAutoCommit(true);
+            try (Statement statement = opened.createStatement()) {
                 statement.execute("PRAGMA journal_mode=WAL");
                 statement.execute("PRAGMA busy_timeout=5000");
                 statement.execute("PRAGMA foreign_keys=ON");
                 statement.execute("PRAGMA synchronous=NORMAL");
             }
+            this.connection = opened;
             restrictToOwner(this.path);
             restrictSidecars();
         } catch (SQLException e) {
-            throw new StorageException("cannot open database " + this.path + ": " + e.getMessage(), e);
+            // A failed open must not keep the SQLite file handle. On Windows an
+            // open handle blocks deleting a corrupt database and its parent
+            // temporary directory, so cleanup has to happen before the failure
+            // is reported. Closing is best effort and keeps the original cause.
+            SQLException closeFailure = closeAfterFailedOpen(opened);
+            StorageException failure = new StorageException(
+                    "cannot open database " + this.path + ": " + e.getMessage(), e);
+            if (closeFailure != null) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /** Closes a partially opened connection, returning the close failure if any. */
+    private static SQLException closeAfterFailedOpen(Connection connection) {
+        if (connection == null) {
+            return null;
+        }
+        try {
+            connection.close();
+            return null;
+        } catch (SQLException e) {
+            return e;
         }
     }
 
