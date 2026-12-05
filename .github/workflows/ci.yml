@@ -75,12 +75,22 @@ jobs:
           echo "Architecture verification passed: $NORMALIZED"
 
       - name: Resolve dependencies and plugins
-        run: mvn -B --no-transfer-progress dependency:resolve dependency:resolve-plugins
+        # Full plugin coordinates: prefix resolution needs extra repository
+        # metadata and failed transiently on one runner, breaking the job
+        # before the build even started.
+        run: >-
+          mvn -B --no-transfer-progress
+          org.apache.maven.plugins:maven-dependency-plugin:3.7.0:resolve
+          org.apache.maven.plugins:maven-dependency-plugin:3.7.0:resolve-plugins
 
       - name: Clean build, unit and integration tests, shaded JAR, SBOM
         run: mvn -B --no-transfer-progress clean package
 
       - name: Targeted regression suites
+        # bash on every platform: the backslash continuations are not line
+        # continuations in the default Windows PowerShell shell, which passed
+        # a literal "\\" to Maven as a lifecycle phase.
+        shell: bash
         run: |
           mvn -B --no-transfer-progress surefire:test \
             -Dtest='MigrationTest,ComparisonCoverageTest,MulticastDiscoveryTest,MulticastBudgetTest,DiscoveryDeadlineTest,DiscoveryAccountingTest,OperationAccountingTest,SecurityAnalyzerTest,ReportingTest,ConcurrentScanTest,ProbeBudgetTest,TlsInspectionTest,RawPacketTest,ScanCancellationTest,TcpConnectScannerTest,UdpScannerTest,StorageTest,ExitCodeContractTest' \
