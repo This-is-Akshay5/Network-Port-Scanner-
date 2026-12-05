@@ -90,11 +90,21 @@ public final class TestServers {
         return server;
     }
 
-    /** Minimal HTTP server that answers HEAD requests with a Server header. */
+    /**
+     * Minimal HTTP server that answers HEAD requests with a Server header.
+     *
+     * <p>The default executor processes every exchange serially on the
+     * dispatcher thread. A generic banner probe first opens an idle
+     * connection, so that connection would occupy a serialized server and the
+     * follow-up HEAD exchange could start only after the idle socket timed
+     * out (observed as a Windows CI flake). Serve exchanges concurrently,
+     * like a real HTTP server, with one virtual thread per exchange.
+     */
     public static com.sun.net.httpserver.HttpServer httpServer(String serverHeader) throws IOException {
         com.sun.net.httpserver.HttpServer server =
                 com.sun.net.httpserver.HttpServer.create(
                         new java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
         server.createContext("/", exchange -> {
             exchange.getResponseHeaders().set("Server", serverHeader);
             exchange.sendResponseHeaders(200, -1);
