@@ -86,20 +86,20 @@ public final class ScanCommand {
         // A raw technique is never downgraded silently. Without --fallback the
         // scan fails with its prerequisite; with an explicit tcp-connect
         // fallback the requested and actual techniques are recorded separately.
-        RawBackendStatus rawStatus = technique.requiresRawBackend()
+        // Discovery-only and multicast commands resolve this here; a real scan
+        // resolves it after target parsing so target-specific limitations win.
+        ScanTechnique requestedTechnique = technique;
+        boolean discoveryCommand = args.has("multicast") || args.flag("discover");
+        RawBackendStatus rawStatus = technique.requiresRawBackend() && discoveryCommand
                 ? RawScanner.probe(args.value("interface").orElse(base.interfaceName()))
                 : null;
-        RawFallback.Resolution rawResolution;
-        try {
-            rawResolution = RawFallback.resolve(technique, rawStatus,
-                    args.value("fallback").orElse(null));
-        } catch (IllegalArgumentException e) {
-            throw new UsageException(e.getMessage());
-        }
+        RawFallback.Resolution rawResolution = technique.requiresRawBackend() && !discoveryCommand
+                ? new RawFallback.Resolution(technique, technique, false, "")
+                : resolveFallback(technique, rawStatus,
+                        args.value("fallback").orElse(null));
         if (rawResolution.fallbackApplied()) {
             context.out().println(context.ansi().yellow("! ") + rawResolution.reason());
         }
-        ScanTechnique requestedTechnique = rawResolution.requested();
         technique = rawResolution.effective();
         DiscoveryMode discovery = args.flag("no-ping") ? DiscoveryMode.NONE : base.discovery();
         int maxTargets = args.intValue("max-targets", base.maxTargets());
@@ -171,6 +171,30 @@ public final class ScanCommand {
             List<Target> targets = args.flag("reverse-dns")
                     ? withReverseNames(parsedTargets) : parsedTargets;
 
+            if (technique.requiresRawBackend() && !discoveryCommand) {
+                // Probe and resolve the raw backend only after the targets are
+                // known, so an unsupported target limitation is reported
+                // accurately instead of a generic missing-privileges message.
+                rawStatus = RawScanner.probe(args.value("interface").orElse(base.interfaceName()));
+                try {
+                    rawResolution = RawFallback.resolve(requestedTechnique, rawStatus,
+                            args.value("fallback").orElse(null));
+                } catch (CapabilityException generic) {
+                    CapabilityException specific = targetLimitation(targets, requestedTechnique);
+                    throw specific != null ? specific : generic;
+                }
+                if (rawResolution.fallbackApplied()) {
+                    context.out().println(context.ansi().yellow("! ") + rawResolution.reason());
+                }
+                technique = rawResolution.effective();
+                if (technique.requiresRawBackend()) {
+                    CapabilityException specific = targetLimitation(targets, technique);
+                    if (specific != null) {
+                        throw specific;
+                    }
+                }
+            }
+
             if (args.flag("discover")) {
                 return discoverOnly(targets, discovery, base, verbose);
             }
@@ -208,23 +232,8 @@ public final class ScanCommand {
 
             ResultFilter filter = Filters.fromArgs(args);
             ScanOptions options = buildOptions(args, base, technique);
-            List<Target> ipv6Targets = targets.stream()
-                    .filter(t -> t.family() == AddressFamily.IPV6).toList();
-            if (technique.requiresRawBackend()) {
-                if (!ipv6Targets.isEmpty()) {
-                    throw new CapabilityException("raw scanning of IPv6 targets is not supported by this backend "
-                            + "(" + ipv6Targets.get(0).cleanAddressText() + "); use --scan-type tcp-connect",
-                            "Raw IPv6 requires NDP next-hop resolution and IPv6 pseudo-header checksums, "
-                                    + "which this backend does not implement.");
-                }
-                RawBackendStatus status = RawScanner.probe(options.interfaceName());
-                if (!status.available()) {
-                    throw new CapabilityException("raw scanning (" + technique.id() + ") is unavailable: "
-                            + status.detail(), status.prerequisite());
-                }
-                if (verbose) {
-                    context.out().println(context.ansi().dim("raw backend: " + status.summary()));
-                }
+            if (technique.requiresRawBackend() && verbose) {
+                context.out().println(context.ansi().dim("raw backend: " + rawStatus.summary()));
             }
 
             String targetSpec = String.join(",", targets.stream().map(t -> t.original()).toList());
@@ -334,6 +343,32 @@ public final class ScanCommand {
             context.out().println(context.ansi().dim("  note: " + limitation));
         }
         return 0;
+    }
+
+    private static RawFallback.Resolution resolveFallback(ScanTechnique technique,
+                                                          RawBackendStatus status,
+                                                          String option) {
+        try {
+            return RawFallback.resolve(technique, status, option);
+        } catch (IllegalArgumentException e) {
+            throw new UsageException(e.getMessage());
+        }
+    }
+
+    /** Accurate target-specific raw limitation, or {@code null} when none applies. */
+    private static CapabilityException targetLimitation(List<Target> targets,
+                                                         ScanTechnique technique) {
+        for (Target target : targets) {
+            if (target.family() == AddressFamily.IPV6) {
+                return RawScanner.ipv6Unsupported(target);
+            }
+        }
+        for (Target target : targets) {
+            if (target.address().isLoopbackAddress()) {
+                return RawScanner.loopbackUnsupported(target);
+            }
+        }
+        return null;
     }
 
     private List<Target> withReverseNames(List<Target> targets) {

@@ -129,12 +129,12 @@ public final class RawScanner implements Closeable {
             chosen = selectInterface(devices, preferredInterface);
         } catch (IllegalArgumentException e) {
             return new RawBackendStatus(RawBackendStatus.Kind.INTERFACE_UNAVAILABLE, version,
-                    null, e.getMessage(), prerequisiteFor(preferredInterface), names, false);
+                    null, e.getMessage(), prerequisiteFor(preferredInterface), names, false, false);
         }
         if (chosen == null) {
             return new RawBackendStatus(RawBackendStatus.Kind.INTERFACE_UNAVAILABLE, version,
                     null, "no usable Ethernet interface with an IPv4 address was found",
-                    prerequisiteFor(null), names, false);
+                    prerequisiteFor(null), names, false, false);
         }
         try (PcapHandle probe = chosen.openLive(SNAPLEN,
                 PcapNetworkInterface.PromiscuousMode.NONPROMISCUOUS, READ_TIMEOUT_MS)) {
@@ -144,7 +144,7 @@ public final class RawScanner implements Closeable {
                         "interface " + chosen.getName() + " uses unsupported link type "
                                 + probe.getDlt(),
                         "Raw scanning requires an Ethernet interface (DLT_EN10MB).",
-                        names, false);
+                        names, false, false);
             }
         } catch (PcapNativeException e) {
             String message = describe(e);
@@ -157,10 +157,37 @@ public final class RawScanner implements Closeable {
                     version, chosen.getName(),
                     (permission ? "packet capture permission denied on " : "cannot open ")
                             + chosen.getName() + ": " + message,
-                    prerequisiteFor(chosen.getName()), names, false);
+                    prerequisiteFor(chosen.getName()), names, false, false);
         }
         return RawBackendStatus.available(version, chosen.getName(),
                 "capture privileges verified on " + chosen.getName(), names);
+    }
+
+    /**
+     * Accurate diagnosis for a raw IPv6 target, shared by the CLI pre-check and
+     * {@link #scan}. It is reported before the backend probe so the documented
+     * limitation never depends on whether capture privileges happen to exist.
+     */
+    public static CapabilityException ipv6Unsupported(Target target) {
+        return new CapabilityException(
+                "raw scanning of IPv6 targets is not supported by this backend"
+                        + (target == null ? "" : " (" + target.cleanAddressText() + ")")
+                        + "; use --scan-type tcp-connect",
+                "Raw IPv6 requires NDP-based next-hop resolution and IPv6 pseudo-header"
+                        + " checksums, which this backend does not implement (TCP Connect is available).");
+    }
+
+    /**
+     * Accurate diagnosis for a raw loopback target, shared by the CLI pre-check
+     * and {@link #scan}.
+     */
+    public static CapabilityException loopbackUnsupported(Target target) {
+        return new CapabilityException(
+                "raw scanning is not supported on the loopback interface (no Ethernet framing); "
+                        + "use --scan-type tcp-connect for "
+                        + (target == null ? "127.0.0.1" : target.cleanAddressText()),
+                "Loopback interfaces on macOS/Linux use DLT_NULL, not Ethernet, so this"
+                        + " backend cannot send or capture raw frames there.");
     }
 
     public static String prerequisiteFor(String interfaceName) {
@@ -351,15 +378,10 @@ public final class RawScanner implements Closeable {
             throw new IllegalArgumentException("technique " + technique.id() + " is not a raw technique");
         }
         if (!(target.address() instanceof Inet4Address targetV4)) {
-            throw new CapabilityException(
-                    "raw scanning of IPv6 targets is not supported by this backend; use --scan-type tcp-connect",
-                    "Raw IPv6 requires NDP-based next-hop resolution, which this backend does not implement.");
+            throw ipv6Unsupported(target);
         }
         if (targetV4.isLoopbackAddress()) {
-            throw new CapabilityException(
-                    "raw scanning is not supported on the loopback interface (no Ethernet framing); "
-                            + "use --scan-type tcp-connect for 127.0.0.1",
-                    "Loopback interfaces on macOS/Linux use DLT_NULL, not Ethernet.");
+            throw loopbackUnsupported(target);
         }
         if (ports.isEmpty() || ports.size() > MAX_PORTS_PER_CALL) {
             throw new IllegalArgumentException("invalid raw port list size: " + ports.size());

@@ -18,6 +18,38 @@ import java.util.function.Function;
 /** Numbered interactive menu. Every action delegates to the normal CLI parser. */
 public final class InteractiveMenu {
 
+    /**
+     * Terminal input source. Production uses JLine; tests supply a scripted
+     * source through {@link #run(MenuInput)}, so menu navigation, validation
+     * and cancellation are exercised deterministically without a real terminal.
+     */
+    @FunctionalInterface
+    public interface MenuInput {
+        String readLine(String prompt) throws MenuInputException;
+    }
+
+    /** Why interactive input ended: Ctrl+C or end of input (EOF). */
+    public static final class MenuInputException extends Exception {
+
+        /** Input ending kinds the menu handles without crashing. */
+        public enum Kind {
+            INTERRUPTED,
+            END_OF_INPUT
+        }
+
+        private final Kind kind;
+
+        public MenuInputException(Kind kind) {
+            super(kind == Kind.INTERRUPTED ? "input interrupted" : "end of input",
+                    null, false, false);
+            this.kind = kind;
+        }
+
+        public Kind kind() {
+            return kind;
+        }
+    }
+
     private static final String DEFAULT_TARGET = "127.0.0.1";
     private static final String DEFAULT_PORTS = "common";
     private static final String DEFAULT_UDP_PORTS = "53,67,68,69,123,161,500,1900,5353";
@@ -46,14 +78,28 @@ public final class InteractiveMenu {
         LineReader reader = LineReaderBuilder.builder().terminal(terminal)
                 .option(LineReader.Option.DISABLE_EVENT_EXPANSION, true)
                 .build();
+        return run(prompt -> {
+            try {
+                return reader.readLine(prompt);
+            } catch (UserInterruptException e) {
+                throw new MenuInputException(MenuInputException.Kind.INTERRUPTED);
+            } catch (EndOfFileException e) {
+                throw new MenuInputException(MenuInputException.Kind.END_OF_INPUT);
+            }
+        });
+    }
+
+    /** Runs the menu against a supplied input source (used by the automated tests). */
+    public int run(MenuInput input) {
         while (true) {
             printMenu();
             String choice;
             try {
-                choice = reader.readLine("nps> ").trim();
-            } catch (UserInterruptException e) {
-                break;
-            } catch (EndOfFileException e) {
+                choice = input.readLine("nps> ").trim();
+            } catch (MenuInputException e) {
+                if (e.kind() == MenuInputException.Kind.INTERRUPTED) {
+                    out.println(ansi.dim("cancelled"));
+                }
                 break;
             }
             if (choice.isEmpty()) {
@@ -63,7 +109,7 @@ public final class InteractiveMenu {
                 return 0;
             }
             try {
-                int code = handle(choice, reader);
+                int code = handle(choice, input);
                 if (code == Integer.MIN_VALUE) {
                     return 0;
                 }
@@ -94,14 +140,16 @@ public final class InteractiveMenu {
         out.println("  9. Compare Scans");
         out.println(" 10. Export Reports");
         out.println(" 11. Configuration");
+        out.println(" 12. mDNS Discovery");
+        out.println(" 13. SSDP Discovery");
         out.println("  0. Exit");
         out.println();
     }
 
-    private int handle(String choice, LineReader reader) {
+    private int handle(String choice, MenuInput input) {
         switch (choice) {
             case "1": {
-                String target = ask(reader, "Target", DEFAULT_TARGET);
+                String target = ask(input, "Target", DEFAULT_TARGET);
                 if (target == null) {
                     return Integer.MIN_VALUE;
                 }
@@ -109,11 +157,11 @@ public final class InteractiveMenu {
                         "--scan-type", "tcp-connect");
             }
             case "2": {
-                String target = ask(reader, "Target", DEFAULT_TARGET);
+                String target = ask(input, "Target", DEFAULT_TARGET);
                 if (target == null) {
                     return Integer.MIN_VALUE;
                 }
-                String ports = ask(reader, "Ports", DEFAULT_PORTS);
+                String ports = ask(input, "Ports", DEFAULT_PORTS);
                 if (ports == null) {
                     return Integer.MIN_VALUE;
                 }
@@ -121,11 +169,11 @@ public final class InteractiveMenu {
                         "--scan-type", "tcp-connect");
             }
             case "3": {
-                String target = ask(reader, "Target", DEFAULT_TARGET);
+                String target = ask(input, "Target", DEFAULT_TARGET);
                 if (target == null) {
                     return Integer.MIN_VALUE;
                 }
-                String ports = ask(reader, "UDP ports", DEFAULT_UDP_PORTS);
+                String ports = ask(input, "UDP ports", DEFAULT_UDP_PORTS);
                 if (ports == null) {
                     return Integer.MIN_VALUE;
                 }
@@ -133,15 +181,15 @@ public final class InteractiveMenu {
                         "--scan-type", "udp");
             }
             case "4": {
-                String target = ask(reader, "Target", DEFAULT_TARGET);
+                String target = ask(input, "Target", DEFAULT_TARGET);
                 if (target == null) {
                     return Integer.MIN_VALUE;
                 }
-                String ports = ask(reader, "Ports", DEFAULT_PORTS);
+                String ports = ask(input, "Ports", DEFAULT_PORTS);
                 if (ports == null) {
                     return Integer.MIN_VALUE;
                 }
-                String technique = ask(reader, "Technique (syn/ack/fin/null/xmas)", "syn");
+                String technique = ask(input, "Technique (syn/ack/fin/null/xmas)", "syn");
                 if (technique == null) {
                     return Integer.MIN_VALUE;
                 }
@@ -155,18 +203,18 @@ public final class InteractiveMenu {
                         "--scan-type", normalized);
             }
             case "5": {
-                String target = ask(reader, "Target or CIDR", DEFAULT_TARGET);
+                String target = ask(input, "Target or CIDR", DEFAULT_TARGET);
                 if (target == null) {
                     return Integer.MIN_VALUE;
                 }
                 return dispatch("scan", "--target", target, "--discover");
             }
             case "6": {
-                String target = ask(reader, "Target", DEFAULT_TARGET);
+                String target = ask(input, "Target", DEFAULT_TARGET);
                 if (target == null) {
                     return Integer.MIN_VALUE;
                 }
-                String ports = ask(reader, "Ports", DEFAULT_PORTS);
+                String ports = ask(input, "Ports", DEFAULT_PORTS);
                 if (ports == null) {
                     return Integer.MIN_VALUE;
                 }
@@ -174,11 +222,11 @@ public final class InteractiveMenu {
                         "--service-detection", "--banner-grab");
             }
             case "7": {
-                String target = ask(reader, "Target", DEFAULT_TARGET);
+                String target = ask(input, "Target", DEFAULT_TARGET);
                 if (target == null) {
                     return Integer.MIN_VALUE;
                 }
-                String ports = ask(reader, "Ports", DEFAULT_PORTS);
+                String ports = ask(input, "Ports", DEFAULT_PORTS);
                 if (ports == null) {
                     return Integer.MIN_VALUE;
                 }
@@ -188,23 +236,23 @@ public final class InteractiveMenu {
             case "8":
                 return dispatch("history");
             case "9": {
-                String first = ask(reader, "First scan id", "");
-                String second = ask(reader, "Second scan id", "");
+                String first = ask(input, "First scan id", "");
+                String second = ask(input, "Second scan id", "");
                 if (first == null || second == null || first.isBlank() || second.isBlank()) {
                     return Integer.MIN_VALUE;
                 }
                 return dispatch("compare", "--first", first.trim(), "--second", second.trim());
             }
             case "10": {
-                String scanId = ask(reader, "Scan id", "");
+                String scanId = ask(input, "Scan id", "");
                 if (scanId == null || scanId.isBlank()) {
                     return Integer.MIN_VALUE;
                 }
-                String format = ask(reader, "Format (txt/csv/json/xml/grepable)", "json");
+                String format = ask(input, "Format (txt/csv/json/xml/grepable)", "json");
                 if (format == null) {
                     return Integer.MIN_VALUE;
                 }
-                String output = ask(reader, "Output path (blank for default)", "");
+                String output = ask(input, "Output path (blank for default)", "");
                 if (output == null) {
                     return Integer.MIN_VALUE;
                 }
@@ -218,6 +266,19 @@ public final class InteractiveMenu {
             }
             case "11":
                 return dispatch("config");
+            case "12", "13": {
+                String interfaceName = ask(input, "Interface (blank for automatic)", "");
+                if (interfaceName == null) {
+                    return Integer.MIN_VALUE;
+                }
+                List<String> argv = new ArrayList<>(List.of("scan", "--discover",
+                        "--multicast", choice.equals("12") ? "mdns" : "ssdp"));
+                if (!interfaceName.isBlank()) {
+                    argv.add("--interface");
+                    argv.add(interfaceName.trim());
+                }
+                return dispatcher.apply(argv.toArray(new String[0]));
+            }
             default:
                 throw new IllegalArgumentException("unknown selection: " + choice);
         }
@@ -227,13 +288,13 @@ public final class InteractiveMenu {
         return dispatcher.apply(argv);
     }
 
-    private String ask(LineReader reader, String label, String fallback) {
+    private String ask(MenuInput input, String label, String fallback) {
         String prompt = fallback == null || fallback.isEmpty()
                 ? label + ": " : label + " [" + fallback + "]: ";
         String value;
         try {
-            value = reader.readLine(prompt).trim();
-        } catch (UserInterruptException | EndOfFileException e) {
+            value = input.readLine(prompt).trim();
+        } catch (MenuInputException e) {
             return null;
         }
         if (value.isEmpty()) {

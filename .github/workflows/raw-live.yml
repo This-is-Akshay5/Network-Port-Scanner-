@@ -50,3 +50,43 @@ jobs:
           name: raw-capability-report
           path: raw-doctor.txt
           if-no-files-found: error
+
+  live-netns:
+    name: Live raw IPv4/UDP/multicast (isolated Linux namespaces)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    # This job is opt-in and never part of the required CI signal. It runs the
+    # real scanner in an isolated veth topology (scripts/integration-live.sh).
+    # A BLOCKED prerequisite fails the job on purpose instead of reporting a
+    # green run, so the missing requirement stays visible.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Install native test dependencies
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y libpcap0.8 iproute2 iptables iputils-ping python3
+
+      - name: Build
+        run: mvn -B --no-transfer-progress -DskipTests package
+
+      - name: Run live raw/UDP/multicast verification
+        run: |
+          set -o pipefail
+          sudo ./scripts/integration-live.sh 2>&1 | tee live-netns.log
+
+      - name: Upload live verification log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-netns-log
+          path: live-netns.log
+          if-no-files-found: error

@@ -6,6 +6,7 @@ import com.nps.cli.TerminalOutput;
 import com.nps.config.AppConfig;
 import com.nps.config.ConfigStore;
 import com.nps.config.PlatformInfo;
+import com.nps.discovery.MulticastCapability;
 import com.nps.exceptions.NpsException;
 import com.nps.scanner.raw.RawBackendStatus;
 import com.nps.scanner.raw.RawScanner;
@@ -111,8 +112,37 @@ public final class DoctorCommand {
         out.println(TerminalOutput.kv("libpcap/Npcap", status.available()
                 ? status.libpcapVersion() : "unavailable on this host"));
         out.println();
+        out.println(ansi.bold("Scan capabilities"));
+        out.println(TerminalOutput.kv("TCP connect", ansi.green("available")));
+        out.println(TerminalOutput.kv("UDP", ansi.green("available")));
+        out.println(TerminalOutput.kv("Raw TCP IPv4", status.available()
+                ? ansi.green("available") : ansi.yellow("unavailable"))
+                + (status.available() ? " (SYN, ACK, FIN, NULL, XMAS)" : ""));
+        out.println(TerminalOutput.kv("Raw TCP IPv6", "unsupported by implementation"
+                + " (IPv4/Ethernet backend; use --scan-type tcp-connect)"));
+        out.println(TerminalOutput.kv("Raw TCP loopback", "unsupported by implementation"
+                + " (loopback uses DLT_NULL framing; use --scan-type tcp-connect)"));
+
+        out.println();
+        out.println(ansi.bold("Multicast discovery"));
+        MulticastCapability.Result multicast = MulticastCapability.probe();
+        out.println(TerminalOutput.kv("Capability", multicast.available()
+                ? ansi.green("available") : ansi.yellow("unavailable")));
+        out.println(TerminalOutput.kv("Interfaces", multicast.interfaces().isEmpty()
+                ? "none multicast-capable" : String.join(", ", multicast.interfaces())));
+        if (multicast.available()) {
+            out.println(TerminalOutput.kv("mDNS", "224.0.0.251:5353 (IPv4)"
+                    + " / ff02::fb:5353 (IPv6 interface)"));
+            out.println(TerminalOutput.kv("SSDP", "239.255.255.250:1900 (IPv4)"));
+        } else {
+            out.println(TerminalOutput.kv("Reason", multicast.detail()));
+        }
+        out.println(TerminalOutput.kv("Live discovery", "not tested by doctor; see"
+                + " docs/RAW_VERIFICATION.md"));
+
+        out.println();
         out.println(ansi.bold("Not available on this platform"));
-        out.println("  raw IPv6 scanning (IPv4 only backend)");
+        out.println("  raw IPv6 scanning (IPv4/Ethernet backend; documented limitation)");
         out.println("  raw scanning of loopback interfaces (no Ethernet framing)");
         out.println("  MAC address discovery on non-Ethernet links");
         out.println(ansi.dim("  Live raw capture is not verified by doctor; see"
