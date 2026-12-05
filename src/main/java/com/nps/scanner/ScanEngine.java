@@ -71,6 +71,9 @@ public final class ScanEngine {
     private final AtomicLong skipped = new AtomicLong();
 
     private final RateLimiter limiter;
+    /** Serialises result acceptance against the final flush and stats snapshot. */
+    private final Object completionLock = new Object();
+    private boolean acceptingResults = true;
     private final List<String> warnings = new ArrayList<>();
     private final java.util.concurrent.atomic.AtomicReference<String> persistenceError =
             new java.util.concurrent.atomic.AtomicReference<>();
@@ -208,7 +211,7 @@ public final class ScanEngine {
             }
         } finally {
             ticker.shutdownNow();
-            flushSink();
+            freezeResults();
         }
 
         // Interruption is a shutdown request, not a user cancellation and not a
@@ -226,6 +229,20 @@ public final class ScanEngine {
                 targets.size(), aliveTargets.size(), unresponsive, totalProbes, started,
                 rawCapability, plannedOperations, actualOperations, plannedDiscovery,
                 discoveryRuntime.acquired());
+    }
+
+    /**
+     * Stops accepting new results and flushes the buffer atomically with the
+     * counter update in {@link #complete}. Without this lock a worker could
+     * persist a result between its accept and its counter increment, leaving a
+     * stored row that the final stats never counted (and allowing a straggler
+     * to write after the scan finished).
+     */
+    private void freezeResults() {
+        synchronized (completionLock) {
+            acceptingResults = false;
+            flushSink();
+        }
     }
 
     /**
@@ -394,8 +411,15 @@ public final class ScanEngine {
             ScanResult result = new ScanResult(outcome.target(), outcome.port(), outcome.protocol(),
                     outcome.technique(), outcome.state(), service, outcome.evidence(),
                     Instant.now(), outcome.durationMs(), outcome.confidence(), outcome.error());
-            sink.accept(result);
-            updateCounters(outcome.state());
+            synchronized (completionLock) {
+                if (!acceptingResults) {
+                    // The scan is finishing; a late result must never be stored
+                    // outside the final statistics or after the finish record.
+                    return;
+                }
+                sink.accept(result);
+                updateCounters(outcome.state());
+            }
             listener.onResult(result);
                         if (outcome.state() == PortState.OPEN) {
                 for (Finding finding : analyzer.analyze(result)) {
