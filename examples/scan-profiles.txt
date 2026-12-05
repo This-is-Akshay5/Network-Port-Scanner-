@@ -1,0 +1,10 @@
+# Representative scan profiles. Run them with:
+#   ./scripts/run.sh $(sed -n 's/^# run: //p' examples/scan-profiles.txt | head -1)
+
+# run: scan --target 127.0.0.1 --ports common --service-detection
+# run: scan --target 192.0.2.10 --top-ports 1000
+# run: scan --target 192.0.2.0/24 --ports 22,80,443,445 --open-only
+# run: scan --target 192.0.2.10 --ports 53,67,123,161 --scan-type udp --retries 2
+# run: scan --target 192.0.2.10 --ports 1-1024 --scan-type syn --interface eth0
+# run: scan --target 203.0.113.0/29 --discover
+# run: scan --targets-file examples/targets.txt --top-ports common --ipv4

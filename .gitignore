@@ -1,0 +1,11 @@
+target/
+dist/
+reports/
+.nps-test/
+.nps/
+*.log
+*.class
+.DS_Store
+.idea/
+*.iml
+.vscode/

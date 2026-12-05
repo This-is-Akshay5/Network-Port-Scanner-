@@ -1,0 +1,14 @@
+# Example hostlist for `nps scan --targets-file examples/targets.txt`.
+# One target per line; blank lines and lines starting with # are ignored.
+# Addresses below are RFC 5737 documentation ranges.
+
+# Single hosts
+192.0.2.10
+192.0.2.20
+
+# Range and CIDR
+198.51.100.10-198.51.100.12
+203.0.113.0/29
+
+# Hostnames are resolved with --ipv4 / --ipv6 to pin the family
+example.com

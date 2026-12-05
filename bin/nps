@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# NPS launcher: finds the bundled JAR next to this script, or the local build.
+# Works from any working directory and with paths that contain spaces.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+find_jar() {
+    local candidate
+    candidate="$(ls -1 "$1" 2>/dev/null | head -n 1 || true)"
+    printf '%s' "$candidate"
+}
+
+JAR="$(find_jar "$DIR"/NPS-Network-Port-Scanner-*.jar)"
+if [ -z "$JAR" ]; then
+    JAR="$(find_jar "$DIR"/../target/NPS-Network-Port-Scanner-*.jar)"
+fi
+if [ -z "$JAR" ]; then
+    echo "error: no NPS jar found next to this launcher or in ../target; run ./scripts/build.sh" >&2
+    exit 1
+fi
+
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+    JAVA="$JAVA_HOME/bin/java"
+elif command -v java >/dev/null 2>&1; then
+    JAVA="java"
+else
+    echo "error: Java 21+ not found; install a JDK or set JAVA_HOME" >&2
+    exit 1
+fi
+
+# NPS_JAVA_OPTS is intentionally word-split so callers can pass several options.
+# shellcheck disable=SC2086
+exec "$JAVA" ${NPS_JAVA_OPTS:-} -jar "$JAR" "$@"

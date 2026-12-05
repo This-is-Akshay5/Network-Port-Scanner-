@@ -1,0 +1,192 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# No application version is hardcoded here: every job derives it from pom.xml.
+# Runner labels are the current supported images; each job verifies the real
+# architecture instead of trusting the label. Third-party actions are pinned to a
+# commit SHA (the tag is kept in the comment) and Dependabot keeps them current.
+jobs:
+  build:
+    name: Build, test and run launchers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04     # Linux x64
+            arch: x86_64
+          - os: windows-2025      # Windows 10/11 x64
+            arch: AMD64
+          - os: macos-15          # macOS Apple Silicon
+            arch: arm64
+          - os: macos-15-intel    # macOS Intel
+            arch: x86_64
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Report and verify the actual platform and architecture
+        shell: bash
+        run: |
+          echo "runner.os=${{ runner.os }} runner.arch=${{ runner.arch }}"
+          uname -a || true
+          java -XshowSettings:properties -version 2>&1 | grep -E 'os.name|os.arch|java.version'
+          ACTUAL=$(java -XshowSettings:properties -version 2>&1 \
+            | sed -n 's/^ *os.arch = //p' | head -1)
+          echo "java os.arch=$ACTUAL"
+          if [ "$ACTUAL" != "${{ matrix.arch }}" ]; then
+            echo "error: expected architecture ${{ matrix.arch }} but the JDK reports $ACTUAL" >&2
+            exit 1
+          fi
+
+      - name: Resolve dependencies and plugins
+        run: mvn -B --no-transfer-progress dependency:resolve dependency:resolve-plugins
+
+      - name: Clean build, unit and integration tests, shaded JAR, SBOM
+        run: mvn -B --no-transfer-progress clean package
+
+      - name: Targeted regression suites
+        run: |
+          mvn -B --no-transfer-progress surefire:test \
+            -Dtest='MigrationTest,ComparisonCoverageTest,MulticastDiscoveryTest,MulticastBudgetTest,DiscoveryDeadlineTest,DiscoveryAccountingTest,OperationAccountingTest,SecurityAnalyzerTest,ReportingTest,ConcurrentScanTest,ProbeBudgetTest,TlsInspectionTest,RawPacketTest,ScanCancellationTest,TcpConnectScannerTest,UdpScannerTest,StorageTest,ExitCodeContractTest' \
+            -DfailIfNoTests=false
+
+      - name: Derive the version from Maven project metadata
+        shell: bash
+        run: |
+          VERSION=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
+          test -n "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          test -f "target/NPS-Network-Port-Scanner-$VERSION.jar"
+          test -f target/bom.json
+          echo "Building NPS $VERSION"
+
+      - name: Dependency vulnerability scan (OSV.dev querybatch)
+        shell: bash
+        run: |
+          mkdir -p reports
+          set +e
+          python3 scripts/osv-scan.py target/bom.json | tee "reports/osv-$VERSION.txt"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$STATUS" -eq 2 ]; then
+            echo "error: the dependency scan could not run" >&2
+            exit 1
+          fi
+          echo "dependency scan exit status: $STATUS (1 means findings; see the report)"
+
+      - name: Executable JAR smoke test
+        shell: bash
+        run: |
+          JAR="target/NPS-Network-Port-Scanner-$VERSION.jar"
+          java -jar "$JAR" --version
+          java -jar "$JAR" --help >/dev/null
+          java -jar "$JAR" doctor
+          java -jar "$JAR" scan --target 127.0.0.1 --ports 1 --no-ping --color never --log-level off
+          java -jar "$JAR" scan --target 127.0.0.1 --ports 1 --max-probes 0 --no-ping --color never --log-level off \
+            >/dev/null 2>&1 && echo "error: the probe budget must refuse this plan" >&2 && exit 1 || true
+
+      - name: Launcher and paths-with-spaces test (bash)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          chmod +x bin/nps
+          bin/nps --version
+          SPACE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nps space.XXXXXX")"
+          mkdir -p "$SPACE_DIR/bin"
+          cp bin/nps "$SPACE_DIR/bin/"
+          cp "target/NPS-Network-Port-Scanner-$VERSION.jar" "$SPACE_DIR/bin/"
+          "$SPACE_DIR/bin/nps" --version
+          "$SPACE_DIR/bin/nps" --help >/dev/null
+          set +e
+          "$SPACE_DIR/bin/nps" compare --first 1 --second 2 --color never >/dev/null 2>&1
+          CODE=$?
+          set -e
+          echo "launcher exit code for an invalid comparison: $CODE"
+          test "$CODE" -ne 0
+          rm -rf "$SPACE_DIR"
+
+      - name: Launcher and paths-with-spaces test (cmd.exe)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c "bin\nps.cmd --version"
+          if ($LASTEXITCODE -ne 0) { throw "bin\nps.cmd --version failed" }
+          $space = Join-Path $env:RUNNER_TEMP 'nps space'
+          New-Item -ItemType Directory -Force -Path (Join-Path $space 'bin') | Out-Null
+          Copy-Item 'bin\nps.cmd' (Join-Path $space 'bin')
+          Copy-Item "target\NPS-Network-Port-Scanner-$env:VERSION.jar" (Join-Path $space 'bin')
+          cmd /c "`"$space\bin\nps.cmd`" --version"
+          if ($LASTEXITCODE -ne 0) { throw "launcher with spaces failed" }
+          cmd /c "`"$space\bin\nps.cmd`" compare --first 1 --second 2 --color never >nul 2>&1"
+          if ($LASTEXITCODE -eq 0) { throw "the launcher must preserve a non-zero exit code" }
+          Write-Host "launcher exit code preserved: $LASTEXITCODE"
+          Remove-Item -Recurse -Force $space
+
+      - name: Upload JAR and SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nps-${{ matrix.os }}
+          path: |
+            target/NPS-Network-Port-Scanner-${{ env.VERSION }}.jar
+            target/bom.json
+            reports/osv-${{ env.VERSION }}.txt
+          if-no-files-found: error
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: surefire-${{ matrix.os }}
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+
+  package:
+    name: Package, extract, rebuild and verify the distribution
+    runs-on: ubuntu-24.04
+    needs: build
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Install archive tools
+        run: sudo apt-get update && sudo apt-get install -y zip unzip
+
+      - name: Build distribution ZIP (includes SBOM and notices)
+        run: ./scripts/package.sh
+
+      - name: Verify checksum, contents, extraction, full rebuild and launchers
+        run: ./scripts/verify-dist.sh
+
+      - name: Upload distribution
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nps-distribution
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
