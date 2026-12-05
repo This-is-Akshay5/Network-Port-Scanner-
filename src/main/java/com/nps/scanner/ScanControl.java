@@ -138,6 +138,18 @@ public final class ScanControl {
         }
     }
 
+    /**
+     * The absolute deadline in {@link System#nanoTime()} units, or
+     * {@link Long#MAX_VALUE} when no deadline is configured. Consumers must use
+     * this value directly: rebuilding a deadline from the rounded
+     * {@link #remainingMillis()} can fire up to a millisecond early.
+     */
+    public long deadlineNanos() {
+        synchronized (lock) {
+            return deadlineNanos;
+        }
+    }
+
     /** Remaining time in milliseconds, saturated to {@link Long#MAX_VALUE}. */
     public long remainingMillis() {
         closeAll(expireIfDue());

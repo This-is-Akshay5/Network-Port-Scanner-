@@ -64,6 +64,18 @@ this table once it is registered with `ScanControl` before it is used.
   `discovery.MulticastBudget`: one request per group, a reply-count bound, a
   total reply-size bound and the command deadline, with planned/actual counts
   printed by `nps scan --discover --multicast`.
+- **The discovery phase rebuilt its deadline from rounded milliseconds.**
+  `DiscoveryService` derived the phase deadline from
+  `ScanControl.remainingMillis()` (whole milliseconds) and sliced with the same
+  truncation, so it could return "not checked" up to 1 ms before the scan
+  deadline and leave the control `RUNNING`. It now consumes
+  `ScanControl.deadlineNanos()` directly and waits in nanosecond slices, so the
+  scan deadline and the phase deadline are the same instant.
+- **A failed database open leaked its connection.** The `Database`
+  constructor opened SQLite, then threw from a failing `PRAGMA` without closing
+  the connection. On Windows the open handle blocked deleting the corrupt
+  database and its temporary directory. The constructor now closes the
+  partially opened connection, preserving the original failure.
 
 ## Limits
 

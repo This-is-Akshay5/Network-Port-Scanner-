@@ -208,9 +208,13 @@ public final class DiscoveryService {
      */
     private long discoveryDeadlineNanos(ScanControl control) {
         if (control != null && control.hasDeadline()) {
-            long remaining = control.remainingMillis();
-            if (remaining != Long.MAX_VALUE) {
-                return System.nanoTime() + Math.max(1L, remaining) * 1_000_000L;
+            // Use the authoritative absolute deadline. Rebuilding it from the
+            // whole-millisecond remaining time rounds down and can expire the
+            // phase up to 1 ms before the scan deadline, returning "not
+            // checked" while the scan control still reports RUNNING.
+            long deadline = control.deadlineNanos();
+            if (deadline != Long.MAX_VALUE) {
+                return deadline;
             }
         }
         long overallMs = Math.min(600_000L, Math.max(500L, (long) timeoutMs * 3L + 2_000L));
@@ -447,12 +451,10 @@ public final class DiscoveryService {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            // The discovery deadline is the scan deadline when one was set:
-            // enforce it here so every registered socket is closed even when no
-            // timer thread ran. A derived per-phase budget must not expire the
-            // whole scan.
-            if (control != null && control.hasDeadline()
-                    && System.nanoTime() >= deadlineNanos) {
+            // Enforce the authoritative scan deadline here so every registered
+            // socket is closed even when no timer thread ran. A derived
+            // per-phase budget must not expire the whole scan.
+            if (control != null) {
                 control.isExpired();
             }
         }
@@ -488,13 +490,15 @@ public final class DiscoveryService {
             if (control != null && (control.isCancelled() || control.isExpired())) {
                 return null;
             }
-            long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L;
-            if (remainingMs <= 0) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0) {
                 return null;
             }
             try {
-                return future.get(Math.min(250L, Math.max(1L, remainingMs)),
-                        TimeUnit.MILLISECONDS);
+                // Exact nanosecond slices: rounding the slice down to whole
+                // milliseconds could return before the deadline was reached.
+                return future.get(Math.min(250_000_000L, remainingNanos),
+                        TimeUnit.NANOSECONDS);
             } catch (TimeoutException e) {
                 // Short slice elapsed: re-check the lifecycle and the deadline.
             }

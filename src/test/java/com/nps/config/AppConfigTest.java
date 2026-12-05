@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -137,11 +138,59 @@ class AppConfigTest {
     void platformDirectoriesAreUsable() {
         PlatformInfo platform = PlatformInfo.current();
         assertTrue(platform.dataDirectory().isAbsolute());
+        assertTrue(platform.databasePath().isAbsolute());
         assertTrue(platform.databasePath().endsWith("nps.db"));
         assertTrue(platform.configPath().endsWith("config.properties"));
         assertFalse(platform.describe().isBlank());
         assertTrue(platform.platformLabel().contains("Java"));
-        assertEquals(platform.isMac(), platform.osName().toLowerCase().contains("mac")
-                || platform.isWindows() || platform.isLinux());
+
+        // The host is exactly one supported family. This must not assume macOS:
+        // `isMac() == (isMac || isWindows || isLinux)` only held on macOS.
+        int identified = (platform.isMac() ? 1 : 0) + (platform.isWindows() ? 1 : 0)
+                + (platform.isLinux() ? 1 : 0);
+        assertEquals(1, identified, platform.describe());
+        String osName = platform.osName().toLowerCase(Locale.ROOT);
+        assertEquals(osName.contains("mac") || osName.contains("darwin"), platform.isMac());
+        assertEquals(osName.contains("win"), platform.isWindows());
+        assertEquals(osName.contains("linux"), platform.isLinux());
+
+        // Deterministic platform inputs: detection and directory selection for
+        // every supported family, independent of the test host.
+        Path home = Path.of("/home/test");
+        PlatformInfo mac = new PlatformInfo("Mac OS X", "15.0", "aarch64", "21", "Temurin");
+        assertTrue(mac.isMac());
+        assertFalse(mac.isWindows());
+        assertFalse(mac.isLinux());
+        assertTrue(mac.isArm());
+        assertTrue(slashed(PlatformInfo.dataDirectory(home, "Mac OS X", null, null, null))
+                .endsWith("Library/Application Support/NPS"));
+        assertTrue(mac.platformLabel().contains("macOS"));
+
+        PlatformInfo windows = new PlatformInfo("Windows 11", "10.0", "amd64", "21", "Temurin");
+        assertTrue(windows.isWindows());
+        assertFalse(windows.isMac());
+        assertFalse(windows.isLinux());
+        assertFalse(windows.isArm());
+        assertTrue(slashed(PlatformInfo.dataDirectory(home, "Windows 11", "/appdata", null, null))
+                .endsWith("/appdata/NPS"));
+        assertTrue(slashed(PlatformInfo.dataDirectory(home, "Windows 11", null, null, null))
+                .endsWith("AppData/Roaming/NPS"));
+
+        PlatformInfo linux = new PlatformInfo("Linux", "6.8.0", "aarch64", "21", "Temurin");
+        assertTrue(linux.isLinux());
+        assertFalse(linux.isMac());
+        assertFalse(linux.isWindows());
+        assertTrue(linux.isArm());
+        assertTrue(slashed(PlatformInfo.dataDirectory(home, "Linux", null, "/xdg", null))
+                .endsWith("/xdg/nps"));
+        assertTrue(slashed(PlatformInfo.dataDirectory(home, "Linux", null, null, null))
+                .endsWith(".local/share/nps"));
+        assertTrue(slashed(PlatformInfo.dataDirectory(home, "Linux", null, null, "/opt/nps"))
+                .endsWith("/opt/nps"));
+        assertTrue(PlatformInfo.dataDirectory(home, "Linux", null, null, "/opt/nps").isAbsolute());
+    }
+
+    private static String slashed(Path path) {
+        return path.toString().replace('\\', '/');
     }
 }

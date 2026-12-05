@@ -52,6 +52,11 @@ rm -rf "$WORK"
 mkdir -p "$WORK"
 unzip -q "$ARCHIVE" -d "$WORK"
 
+# Every CLI check below runs against a throwaway data directory: verification
+# must never read, compare or modify the operator's real scan history.
+export NPS_HOME="$WORK/nps-home"
+mkdir -p "$NPS_HOME"
+
 echo "==> rebuilding from the extracted source"
 ( cd "$WORK/$NAME" && mvn -B -q --no-transfer-progress package )
 if [ ! -f "$WORK/$NAME/target/NPS-Network-Port-Scanner-$VERSION.jar" ]; then
