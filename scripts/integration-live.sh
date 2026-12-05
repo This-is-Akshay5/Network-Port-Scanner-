@@ -69,9 +69,19 @@ trap cleanup EXIT INT TERM
     "live verification requires Linux network namespaces (this host is $(uname -s)); run it on Linux or use .github/workflows/raw-live.yml"
 [ "$(id -u)" -eq 0 ] || blocked \
     "network namespaces and raw capture require root (CAP_NET_ADMIN and CAP_NET_RAW)"
-for tool in ip iptables python3 java ping; do
+for tool in ip iptables python3 ping; do
     command -v "$tool" >/dev/null 2>&1 || blocked "required tool is missing: $tool"
 done
+# Root's default java may be older than the JDK used to build the JAR (the
+# shaded classes need the project JDK). Prefer JAVA_HOME over PATH.
+JAVA_BIN=${JAVA_HOME:+"$JAVA_HOME/bin/java"}
+if [ -n "${JAVA_BIN:-}" ] && [ -x "$JAVA_BIN" ]; then
+    :
+elif command -v java >/dev/null 2>&1; then
+    JAVA_BIN=$(command -v java)
+else
+    blocked "required tool is missing: java (set JAVA_HOME to the JDK used to build the JAR)"
+fi
 if command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q 'libpcap'; then
     blocked "libpcap is missing (install libpcap0.8 or the distribution equivalent)"
 fi
@@ -133,7 +143,7 @@ scan_live() { # label technique [extra args...]
     local label=$1
     local technique=$2
     shift 2
-    ip netns exec "$PROBE_NS" java -jar "$JAR" scan --no-ping \
+    ip netns exec "$PROBE_NS" "$JAVA_BIN" -jar "$JAR" scan --no-ping \
         --target "$TARGET_IP" --interface "$PROBE_IF" --scan-type "$technique" \
         --max-duration 60 --output "$label" --format json --overwrite "$@" \
         >"$WORK/$label.out" 2>&1
@@ -215,7 +225,7 @@ fi
 multicast_live() { # label protocol
     local label=$1
     local protocol=$2
-    ip netns exec "$PROBE_NS" java -jar "$JAR" scan --discover --multicast "$protocol" \
+    ip netns exec "$PROBE_NS" "$JAVA_BIN" -jar "$JAR" scan --discover --multicast "$protocol" \
         --interface "$PROBE_IF" --timeout 5000 >"$WORK/$label.out" 2>&1
     local code=$?
     if [ $code -ne 0 ]; then

@@ -79,9 +79,11 @@ jobs:
         run: mvn -B --no-transfer-progress -DskipTests package
 
       - name: Run live raw/UDP/multicast verification
+        # Root's default java can be older than the JDK 21 build; preserve both
+        # PATH and JAVA_HOME so the harness runs the JAR with the build JDK.
         run: |
           set -o pipefail
-          sudo ./scripts/integration-live.sh 2>&1 | tee live-netns.log
+          sudo --preserve-env=PATH,JAVA_HOME ./scripts/integration-live.sh 2>&1 | tee live-netns.log
 
       - name: Upload live verification log
         if: always()
