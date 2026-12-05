@@ -44,6 +44,7 @@ this table once it is registered with `ScanControl` before it is used.
 | Worker `ThreadPoolExecutor` (port probes) | `scanner.ScanEngine.runSocket` | Created per scan, after discovery and the backend check | Caller-runs backpressure; queue capped at `max(16, workers × 2)` | Terminal state or failure ⇒ `shutdownNow()`; normal completion ⇒ `shutdown()` and a wait bounded by the remaining deadline (no 5 s truncation) | `try`/`finally` always shuts down; the outer `finally` shuts down again after failure | `ScanEngineTest`, `OperationAccountingTest` |
 | Discovery `ExecutorService` | `DiscoveryService.icmpTcpDiscovery` | One pool per phase, size `min(32, targets)` | Probe timeout narrowed to the remaining deadline | Futures are `cancel(true)`; the wait re-checks the lifecycle every ≤ 250 ms; `shutdownNow()` and `awaitTermination(2 s)` | `finally` cancels every future and shuts the pool down | `DiscoveryDeadlineTest`, `DiscoveryLifecycleTest` |
 | Progress `ScheduledExecutorService` | `ScanEngine.run` | One per scan | `scheduleAtFixedRate` every 400 ms; a renderer exception is contained | Interrupted by `shutdownNow()` | `finally` shuts it down before the sink flush | `ScanEngineTest` |
+| DNS `ThreadPoolExecutor` | `network.DnsResolver`, one per process | Created with fixed workers and a bounded queue | Per-lookup `get(timeoutMs)`; every expiry cancels the future | `close()` calls `shutdownNow()` and waits a bounded second; a rejected submission is a `ResolutionException` naming the saturation; reverse lookups return empty instead of failing a scan | Closed by `NpsApplication` in `finally`; both caches are cleared | `DnsResolverTest` (10: bounds, saturation, rejection, timeout, cancellation, shutdown, cache, reverse) |
 | Deadline `ScheduledExecutorService` | `cli.commands.ScanCommand` | Created before `--multicast`, `--discover` or a scan when `--max-duration > 0` | One schedule at the requested duration | Fires `control.expire()`, which closes every registered socket | `shutdownNow()` in the inner and outer `finally` (database failure, init failure, scan failure, export failure, normal completion) | `DeadlineTest`, `ScanCancellationDeadlineTest` |
 | Blocking reads and receives (`Socket` input stream, `MulticastSocket.receive`, `PcapHandle.getNextPacketEx`) | The owning probe or capture loop | The owning socket/handle is registered first | `SO_TIMEOUT`/`setSoTimeout` narrowed to the remaining deadline; byte caps: 4096 (banner), 8192 (UDP datagram), 9000 (mDNS), 8192 (SSDP) | Closing the registered socket unblocks the read; loops also check `terminal(control)` and the deadline | The read returns an error, the probe returns, and the owning resource closes | Per-resource tests above |
 
@@ -76,6 +77,15 @@ this table once it is registered with `ScanControl` before it is used.
   the connection. On Windows the open handle blocked deleting the corrupt
   database and its temporary directory. The constructor now closes the
   partially opened connection, preserving the original failure.
+- **The DNS pool could grow without limit.** `DnsResolver` used
+  `Executors.newCachedThreadPool`, so many slow or malicious names created
+  threads without bound. It now uses a fixed worker count with a bounded queue
+  and an abort policy: a submission beyond both limits is rejected with a
+  saturation error, and reverse lookups skip instead of failing the scan.
+- **Progress used the wall clock and hid elapsed time.** Elapsed duration came
+  from `Instant.now()`, so a clock change could skew it, and the progress line
+  did not show elapsed time at all. `ElapsedTimer` now reads `System.nanoTime()`
+  and the renderer shows elapsed time next to the ETA.
 
 ## Limits
 

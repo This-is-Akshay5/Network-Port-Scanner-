@@ -4,10 +4,16 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * A fully resolved scan plan: concrete targets, concrete ports and validated options.
+ * A fully resolved scan plan: concrete targets, concrete ports, validated
+ * options and the technique that was requested by the user.
+ *
+ * <p>{@link ScanOptions#technique()} is the technique that actually runs. The
+ * requested technique is kept separately so metadata and reports can show an
+ * explicit raw-to-connect fallback without mislabelling the results.
  */
 public record ScanRequest(List<Target> targets, List<Integer> ports, ScanOptions options,
-                          String targetSpec, String portSpec) {
+                          String targetSpec, String portSpec,
+                          ScanTechnique requestedTechnique) {
 
     public ScanRequest {
         Objects.requireNonNull(options, "options");
@@ -26,6 +32,24 @@ public record ScanRequest(List<Target> targets, List<Integer> ports, ScanOptions
         }
         targetSpec = targetSpec == null ? "" : targetSpec;
         portSpec = portSpec == null ? ports.size() + " ports" : portSpec;
+        requestedTechnique = requestedTechnique == null ? options.technique() : requestedTechnique;
+    }
+
+    /** Backward-compatible constructor: the requested technique is the effective one. */
+    public ScanRequest(List<Target> targets, List<Integer> ports, ScanOptions options,
+                       String targetSpec, String portSpec) {
+        this(targets, ports, options, targetSpec, portSpec, options == null
+                ? null : options.technique());
+    }
+
+    /** The technique that actually ran. */
+    public ScanTechnique technique() {
+        return options.technique();
+    }
+
+    /** True when the user's technique could not run and an explicit fallback was used. */
+    public boolean fallbackApplied() {
+        return requestedTechnique != technique();
     }
 
     public Protocol protocol() {

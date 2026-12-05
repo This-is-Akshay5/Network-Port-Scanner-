@@ -27,6 +27,7 @@ import com.nps.scanner.ProbeBudget;
 import com.nps.scanner.ScanEngine;
 import com.nps.scanner.ScanStats;
 import com.nps.scanner.raw.RawBackendStatus;
+import com.nps.scanner.raw.RawFallback;
 import com.nps.scanner.raw.RawScanner;
 import com.nps.storage.ScanRepository;
 
@@ -62,9 +63,10 @@ public final class ScanCommand {
         args.allowOnly("target", "targets-file", "ports", "top-ports", "scan-type", "protocol",
                 "timeout", "read-timeout", "retries", "threads", "rate", "no-ping", "ipv4", "ipv6",
                 "service-detection", "banner-grab", "open-only", "state", "service", "severity",
-                "host", "port-range", "max-targets", "dns-timeout", "interface", "verbose",
+                "host", "port-range", "max-targets", "interface", "verbose",
                 "output", "format", "overwrite", "discover", "resume", "color", "log-level",
-                "max-probes", "allow-large-scan", "max-duration", "multicast");
+                "max-probes", "allow-large-scan", "max-duration", "multicast", "reverse-dns",
+                "fallback");
         if (args.has("resume")) {
             long scanId = args.longValue("resume", -1L);
             if (scanId <= 0) {
@@ -81,6 +83,24 @@ public final class ScanCommand {
         if (args.has("ipv4") && args.has("ipv6")) {
             throw new UsageException("--ipv4 and --ipv6 are mutually exclusive");
         }
+        // A raw technique is never downgraded silently. Without --fallback the
+        // scan fails with its prerequisite; with an explicit tcp-connect
+        // fallback the requested and actual techniques are recorded separately.
+        RawBackendStatus rawStatus = technique.requiresRawBackend()
+                ? RawScanner.probe(args.value("interface").orElse(base.interfaceName()))
+                : null;
+        RawFallback.Resolution rawResolution;
+        try {
+            rawResolution = RawFallback.resolve(technique, rawStatus,
+                    args.value("fallback").orElse(null));
+        } catch (IllegalArgumentException e) {
+            throw new UsageException(e.getMessage());
+        }
+        if (rawResolution.fallbackApplied()) {
+            context.out().println(context.ansi().yellow("! ") + rawResolution.reason());
+        }
+        ScanTechnique requestedTechnique = rawResolution.requested();
+        technique = rawResolution.effective();
         DiscoveryMode discovery = args.flag("no-ping") ? DiscoveryMode.NONE : base.discovery();
         int maxTargets = args.intValue("max-targets", base.maxTargets());
 
@@ -142,10 +162,14 @@ public final class ScanCommand {
             if (!parsed.errors().isEmpty()) {
                 throw new UsageException("target errors: " + String.join("; ", parsed.errors()));
             }
-            List<Target> targets = parsed.targets();
-            if (targets.isEmpty()) {
+            List<Target> parsedTargets = parsed.targets();
+            if (parsedTargets.isEmpty()) {
                 throw new UsageException("no valid targets");
             }
+            // Reverse DNS is opt-in, bounded by the DNS timeout and resolved at
+            // most once per target. A failed lookup leaves the target unchanged.
+            List<Target> targets = args.flag("reverse-dns")
+                    ? withReverseNames(parsedTargets) : parsedTargets;
 
             if (args.flag("discover")) {
                 return discoverOnly(targets, discovery, base, verbose);
@@ -204,7 +228,8 @@ public final class ScanCommand {
             }
 
             String targetSpec = String.join(",", targets.stream().map(t -> t.original()).toList());
-            ScanRequest request = new ScanRequest(targets, ports, options, targetSpec, portSpec);
+            ScanRequest request = new ScanRequest(targets, ports, options, targetSpec, portSpec,
+                    requestedTechnique);
 
             // The lease is acquired before any row is created and released on every
             // exit path. A rejected second scan never reaches the database and never
@@ -309,6 +334,15 @@ public final class ScanCommand {
             context.out().println(context.ansi().dim("  note: " + limitation));
         }
         return 0;
+    }
+
+    private List<Target> withReverseNames(List<Target> targets) {
+        List<Target> resolved = new ArrayList<>(targets.size());
+        for (Target target : targets) {
+            resolved.add(target.withReverseName(
+                    context.resolver().reverse(target.address()).orElse(null)));
+        }
+        return resolved;
     }
 
     private int discoverOnly(List<Target> targets, DiscoveryMode discovery, AppConfig base,

@@ -105,7 +105,18 @@ public final class DoctorCommand {
             out.println(TerminalOutput.kv("Reason", status.detail()));
             out.println(ansi.dim(status.prerequisite()));
         }
-        out.println(TerminalOutput.kv("IPv6 raw", "not supported by this backend"));
+        out.println();
+        out.println(ansi.bold("Native dependencies"));
+        out.println(TerminalOutput.kv("pcap4j", "loaded (Java)"));
+        out.println(TerminalOutput.kv("libpcap/Npcap", status.available()
+                ? status.libpcapVersion() : "unavailable on this host"));
+        out.println();
+        out.println(ansi.bold("Not available on this platform"));
+        out.println("  raw IPv6 scanning (IPv4 only backend)");
+        out.println("  raw scanning of loopback interfaces (no Ethernet framing)");
+        out.println("  MAC address discovery on non-Ethernet links");
+        out.println(ansi.dim("  Live raw capture is not verified by doctor; see"
+                + " docs/RAW_VERIFICATION.md"));
 
         out.println();
         out.println(ansi.bold("Database"));

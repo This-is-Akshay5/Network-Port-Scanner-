@@ -55,6 +55,25 @@ the capture device and privileges once. If a raw technique is requested without 
 backend, `CapabilityException` fails the command with exit code 3. There is no silent
 fallback to connect scanning, because a connect scan is not equivalent evidence.
 
+**Fallback is explicit and provenanced.** `scanner.raw.RawFallback` is the only place
+that may replace a raw technique. It refuses an unsupported `--fallback` value,
+fails without the prerequisite when no fallback was requested, and otherwise uses
+TCP connect while keeping the requested technique. `ScanRequest`, `ScanRecord`,
+`ScanStats` and the txt/json/xml reports carry both values, print
+`syn -> tcp-connect (fallback)` and never label connect results as raw results.
+
+**DNS is a bounded resource.** `network.DnsResolver` owns one fixed-size pool
+(`maxConcurrent` workers, `maxQueued` queue entries, abort policy) instead of a
+cached thread pool. A rejected submission becomes a `ResolutionException` that
+names the saturation; every future is bounded by the per-lookup timeout and
+cancelled when it expires, and `close()` shuts the pool down. Both the forward and
+reverse caches are bounded. Reverse DNS is opt-in (`--reverse-dns`), resolves each
+target at most once and swallows failures so it can never fail a scan.
+
+**Progress uses a monotonic clock.** `scanner.ElapsedTimer` reads `System.nanoTime()`;
+wall-clock instants are still stored in scan metadata, but elapsed time and ETA never
+jump when the system clock changes. `ScanEngine` contains renderer failures.
+
 **Scan lease.** `ScanRepository.open()`/`attach()` return a `ScanLease` that owns the
 result and finding buffers and the scan id. `finish()` is write-once and
 `close()` records `FAILED` if no finish occurred, so a closed lease cannot
@@ -98,8 +117,8 @@ same thing everywhere.
 
 | Table | Contents |
 | --- | --- |
-| `scans` | id, timestamps, status, technique, protocol, target/port specs, totals, serialised options |
-| `scan_targets` | per-target resolution result, status and discovery evidence |
+| `scans` | id, timestamps, status, actual technique, requested technique, protocol, target/port specs, totals, serialised options |
+| `scan_targets` | per-target resolution result, reverse name, status and discovery evidence |
 | `scan_results` | one row per (scan, address, port, protocol): state, confidence, service, banner, RTT |
 | `findings` | severity, rule id, description, remediation, details |
 | `schema_migrations` | applied migration version, description and timestamp |

@@ -28,7 +28,7 @@ import java.util.List;
  */
 public final class Database implements AutoCloseable {
 
-    public static final int SCHEMA_VERSION = 2;
+    public static final int SCHEMA_VERSION = 3;
 
     private record Migration(int version, String description, List<String> statements) {
     }
@@ -128,7 +128,10 @@ public final class Database implements AutoCloseable {
             new Migration(2, "protocol-aware comparison indexes", List.of(
                     "CREATE INDEX IF NOT EXISTS idx_results_protocol ON results(scan_id, protocol)",
                     "CREATE INDEX IF NOT EXISTS idx_findings_confidence"
-                            + " ON findings(scan_id, confidence)")));
+                            + " ON findings(scan_id, confidence)")),
+            new Migration(3, "reverse DNS names and requested technique provenance", List.of(
+                    "ALTER TABLE scan_targets ADD COLUMN reverse_name TEXT",
+                    "ALTER TABLE scans ADD COLUMN requested_technique TEXT")));
 
     private static final String LEDGER_SCHEMA = """
             CREATE TABLE IF NOT EXISTS schema_migrations (

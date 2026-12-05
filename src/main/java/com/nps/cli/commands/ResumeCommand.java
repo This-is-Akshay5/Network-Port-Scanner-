@@ -10,6 +10,7 @@ import com.nps.models.ResultFilter;
 import com.nps.models.ScanOptions;
 import com.nps.models.ScanRequest;
 import com.nps.models.ScanStatus;
+import com.nps.models.ScanTechnique;
 import com.nps.models.Target;
 import com.nps.scanner.ScanEngine;
 import com.nps.scanner.ScanStats;
@@ -90,7 +91,8 @@ public final class ResumeCommand {
         }
         ResultFilter filter = Filters.fromArgs(args);
         ScanRequest request = new ScanRequest(targets, portList, options,
-                persisted.record().targetSpec(), persisted.record().portSpec());
+                persisted.record().targetSpec(), persisted.record().portSpec(),
+                ScanTechnique.parse(persisted.record().requestedTechnique()));
 
         ScheduledExecutorService deadlineTimer = null;
         if (maxDurationSeconds > 0) {

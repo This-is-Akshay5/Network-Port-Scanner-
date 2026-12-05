@@ -28,6 +28,10 @@ This release is explicit about what was shown to work and where.
 | SQLite persistence and resume | Implemented, integration-tested |
 | Coverage-aware scan comparison | Implemented, unit-tested and integration-tested via real scans (technique/state matrix) |
 | Schema migrations (1.0.1 → 1.0.6) | Implemented, unit-tested (upgrade, rollback, newer-schema refusal) |
+| Bounded DNS resolution | Implemented, unit-tested (`DnsResolverTest`: concurrency and queue bounds, rejection, timeout, cancellation, shutdown) |
+| Reverse DNS presentation (`--reverse-dns`) | Implemented, unit-tested; opt-in, bounded by the DNS timeout, never fails a scan |
+| Live progress (percent, states, rate, elapsed, ETA) | Implemented, unit-tested (`ProgressRenderTest`, `ElapsedTimerTest`); elapsed uses a monotonic clock |
+| Explicit raw-to-connect fallback (`--fallback tcp-connect`) | Implemented, unit-tested (`RawFallbackTest`); requested and actual techniques are stored separately |
 | Probe plan, operation ceiling and `--max-duration` | Implemented, unit-tested; deadline closes active sockets |
 | Multicast discovery (mDNS/SSDP) | Implemented, bounded packet/validation unit-tested; **live multicast not verified** here |
 | Multicast command operation budget | Implemented, unit-tested (`MulticastBudget`: group requests, reply count, reply bytes; planned/actual printed) |
@@ -159,6 +163,17 @@ Expansion is bounded:
   as unrestricted, even with a large `--max-targets`.
 - A single IPv4 range may produce at most 65,536 addresses.
 
+DNS resolution is bounded too: lookups run in a fixed pool (8 concurrent, 256
+queued by default) with one timeout per lookup, and a full pool rejects the lookup
+with a clear error instead of growing unbounded threads. `--dns-timeout` is a
+configuration key (`nps config --set dns-timeout=3000`), not a scan flag.
+
+With `--reverse-dns`, each target's PTR name is resolved once through the same
+bounded pool and shown by `scan`, `resume`, the summary and the txt/json/xml
+reports. The original hostname and the address are preserved; a missing, failed or
+timed-out reverse lookup leaves the target unchanged and never fails the scan.
+Reverse DNS is off by default because it adds latency.
+
 ## Ports
 
 - `--ports 22,80,443,1000-2000` — explicit list and ranges
@@ -197,8 +212,18 @@ do not use Ethernet framing.
 - **Linux**: run as root or grant `CAP_NET_RAW`/`CAP_NET_ADMIN` to the Java runtime.
 
 When the backend is unusable, a raw scan fails with exit code 3 and the exact
-remediation. NPS never downgrades it to a socket technique. The manual live-packet
-procedure is in [docs/RAW_VERIFICATION.md](docs/RAW_VERIFICATION.md).
+remediation. NPS never downgrades it silently. A fallback is only used when it is
+explicitly requested:
+
+```bash
+nps scan --target 192.168.1.10 --scan-type syn --fallback tcp-connect
+```
+
+NPS then prints the reason, and the scan metadata, `nps history` and every report
+keep the requested and actual techniques separate
+(`syn -> tcp-connect (fallback)`). Connect results are never labelled as SYN,
+FIN, NULL or XMAS results. The manual live-packet procedure is in
+[docs/RAW_VERIFICATION.md](docs/RAW_VERIFICATION.md).
 
 ## Performance and reliability
 
@@ -208,6 +233,12 @@ procedure is in [docs/RAW_VERIFICATION.md](docs/RAW_VERIFICATION.md).
 - `--read-timeout <ms>` — service detection read timeout (default 2000)
 - `--retries <n>` — retries for failed probes (default 1)
 - `--max-duration <seconds>` — overall scan deadline; `0` (default) means no deadline
+
+Live progress is one refreshed line: percentage, completed/planned probes, open,
+closed and uncertain ports, measured probe rate, elapsed time from a monotonic
+clock and an estimated remaining time. The ETA is `--` whenever the measured rate
+is too unstable to estimate, and a rendering failure never stops the scan. Progress
+is suppressed when stdout is not a terminal, and `--color never` removes styling.
 
 ### Probe budget for large scans
 
@@ -356,7 +387,9 @@ the port-based claim entirely. Findings never invent CVE identifiers.
 `--format txt|csv|json|xml|grepable` and `--output <path>` write a report; the parent
 directory must exist and existing files are only replaced with `--overwrite`. Without
 `--output`, `txt` prints to the terminal and other formats go to the configured
-output directory with unique generated names.
+output directory with unique generated names. The txt, json and xml reports include
+reverse DNS names when they were resolved and the requested scan technique when it
+differs from the one that ran; the documented CSV schema is unchanged.
 
 Every scan is stored in SQLite. The schema is versioned by ordered, transactional
 migrations (`schema_migrations` plus `PRAGMA user_version`): a 1.0.1 database is
@@ -397,7 +430,7 @@ Keys: `timeout`, `read-timeout`, `threads`, `retries`, `rate`, `default-ports`,
 | `0` | Command completed. |
 | `1` | Runtime failure (storage, I/O, interrupted by a second Ctrl+C). |
 | `2` | Usage, target or configuration error. |
-| `3` | Raw scanning unavailable: no libpcap/Npcap, no interface, insufficient privileges, IPv6 target or loopback interface. |
+| `3` | Raw scanning unavailable: no libpcap/Npcap, no interface, insufficient privileges, IPv6 target or loopback interface. Use `--fallback tcp-connect` to continue explicitly. |
 
 ## Release packaging
 
@@ -425,6 +458,8 @@ is extracted and rebuilt from the extracted source as part of verification.
 | `target limit of N reached` | Expansion exceeded `--max-targets` | Narrow the range or raise `--max-targets` |
 | `another scan (id N) is already running` | Two scans in one process | Wait for the running scan to finish |
 | `database is locked` | Another process holds the database | Close the other NPS process |
+| `DNS resolver is saturated` | More lookups than the bounded pool allows | Wait for the current targets to resolve, then retry |
+| `raw scanning ... is unavailable` | No capture backend and no explicit fallback | Run `nps doctor`, then add `--fallback tcp-connect` if connect scanning is acceptable |
 
 ## Documentation
 

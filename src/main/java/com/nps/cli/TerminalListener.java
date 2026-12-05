@@ -15,7 +15,7 @@ import java.time.Duration;
 public final class TerminalListener implements ScanListener {
 
     private static final int BAR_WIDTH = 20;
-    private static final int PROGRESS_WIDTH = 110;
+    private static final int PROGRESS_WIDTH = 118;
 
     private final long scanId;
     private final Ansi ansi;
@@ -107,12 +107,15 @@ public final class TerminalListener implements ScanListener {
         bar.append("]");
         String eta = progress.hasReliableEta()
                 ? formatDuration(progress.eta()) : "--";
+        // Elapsed time comes from the scan's monotonic clock. ETA is shown as
+        // "--" whenever the measured rate is too unstable to estimate with.
         String line = " " + bar + " " + TerminalOutput.pad(percent + "%", 4)
                 + TerminalOutput.pad(progress.completedProbes() + "/" + progress.totalProbes(), 14)
                 + " open " + TerminalOutput.pad(Long.toString(progress.openPorts()), 5)
                 + " closed " + TerminalOutput.pad(Long.toString(progress.closedPorts()), 6)
-                + " filtered " + TerminalOutput.pad(Long.toString(progress.filteredPorts()), 6)
-                + " rate " + TerminalOutput.pad(String.format("%.0f/s", progress.currentRate()), 8)
+                + " filt " + TerminalOutput.pad(Long.toString(progress.filteredPorts()), 5)
+                + " " + TerminalOutput.pad(String.format("%.0f/s", progress.currentRate()), 7)
+                + " elapsed " + TerminalOutput.pad(formatDuration(progress.elapsed()), 8)
                 + " eta " + eta;
         synchronized (out) {
             String truncated = TerminalOutput.truncate(line, PROGRESS_WIDTH);

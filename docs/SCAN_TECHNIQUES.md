@@ -77,6 +77,15 @@ technique that produced them and marks the scan's limitations accordingly.
 - **Ethernet link layer only.** Interfaces with another link type are rejected with
   the link type in the message.
 
+### Explicit fallback
+
+NPS never switches raw to connect by itself. `--fallback tcp-connect` continues a
+raw request with TCP connect when the backend is unusable. The scan stores and
+reports the requested technique and the actual technique separately
+(`syn -> tcp-connect (fallback)`), so connect results are never presented as SYN,
+ACK, FIN, NULL or XMAS results; the state meanings in the tables above still only
+apply to the technique that produced them.
+
 ### Response correlation
 
 Replies are matched by destination port, source address and the captured TCP
