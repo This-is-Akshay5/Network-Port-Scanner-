@@ -72,16 +72,31 @@ trap cleanup EXIT INT TERM
 for tool in ip iptables python3 ping; do
     command -v "$tool" >/dev/null 2>&1 || blocked "required tool is missing: $tool"
 done
+
+java_major() {
+    "$1" -version 2>&1 | sed -nE 's/.*version "([0-9]+).*/\1/p' | head -1
+}
+
 # Root's default java may be older than the JDK used to build the JAR (the
-# shaded classes need the project JDK). Prefer JAVA_HOME over PATH.
-JAVA_BIN=${JAVA_HOME:+"$JAVA_HOME/bin/java"}
-if [ -n "${JAVA_BIN:-}" ] && [ -x "$JAVA_BIN" ]; then
-    :
-elif command -v java >/dev/null 2>&1; then
-    JAVA_BIN=$(command -v java)
-else
-    blocked "required tool is missing: java (set JAVA_HOME to the JDK used to build the JAR)"
-fi
+# shaded classes need the project JDK). Find a Java 21+ runtime even when
+# sudo did not preserve JAVA_HOME.
+JAVA_BIN=""
+for candidate in ${JAVA_HOME:+"$JAVA_HOME/bin/java"} "$(command -v java 2>/dev/null)" \
+        /usr/lib/jvm/*/bin/java /opt/java/*/bin/java \
+        /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/*/x64/bin/java \
+        /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/*/arm64/bin/java; do
+    [ -n "$candidate" ] || continue
+    [ -x "$candidate" ] || continue
+    major=$(java_major "$candidate")
+    [ -n "$major" ] || continue
+    if [ "$major" -ge 21 ]; then
+        JAVA_BIN=$candidate
+        break
+    fi
+done
+[ -n "$JAVA_BIN" ] || blocked \
+    "no Java 21+ runtime was found (set JAVA_HOME to the JDK used to build the JAR)"
+echo "Java runtime: $JAVA_BIN ($($JAVA_BIN -version 2>&1 | head -1))"
 if command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q 'libpcap'; then
     blocked "libpcap is missing (install libpcap0.8 or the distribution equivalent)"
 fi
