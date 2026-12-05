@@ -1,3 +1,4 @@
+
 name: CI
 
 on:
@@ -9,10 +10,8 @@ on:
 permissions:
   contents: read
 
-# No application version is hardcoded here: every job derives it from pom.xml.
-# Runner labels are the current supported images; each job verifies the real
-# architecture instead of trusting the label. Third-party actions are pinned to a
-# commit SHA (the tag is kept in the comment) and Dependabot keeps them current.
+# Application version is derived from pom.xml.
+# Third-party actions are pinned to commit SHAs.
 jobs:
   build:
     name: Build, test and run launchers (${{ matrix.os }})
@@ -21,13 +20,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04     # Linux x64
+          - os: ubuntu-24.04
             arch: x86_64
-          - os: windows-2025      # Windows 10/11 x64
-            arch: AMD64
-          - os: macos-15          # macOS Apple Silicon
+          - os: windows-2025
+            arch: x86_64
+          - os: macos-15
             arch: arm64
-          - os: macos-15-intel    # macOS Intel
+          - os: macos-15-intel
             arch: x86_64
 
     steps:
@@ -46,14 +45,34 @@ jobs:
         run: |
           echo "runner.os=${{ runner.os }} runner.arch=${{ runner.arch }}"
           uname -a || true
-          java -XshowSettings:properties -version 2>&1 | grep -E 'os.name|os.arch|java.version'
+
+          java -XshowSettings:properties -version 2>&1 \
+            | grep -E 'os.name|os.arch|java.version'
+
           ACTUAL=$(java -XshowSettings:properties -version 2>&1 \
             | sed -n 's/^ *os.arch = //p' | head -1)
+
           echo "java os.arch=$ACTUAL"
-          if [ "$ACTUAL" != "${{ matrix.arch }}" ]; then
-            echo "error: expected architecture ${{ matrix.arch }} but the JDK reports $ACTUAL" >&2
+
+          case "$ACTUAL" in
+            arm64|aarch64)
+              NORMALIZED="arm64"
+              ;;
+            x86_64|amd64|AMD64)
+              NORMALIZED="x86_64"
+              ;;
+            *)
+              echo "error: unsupported Java architecture: $ACTUAL" >&2
+              exit 1
+              ;;
+          esac
+
+          if [ "$NORMALIZED" != "${{ matrix.arch }}" ]; then
+            echo "error: expected ${{ matrix.arch }}, but Java reports $ACTUAL ($NORMALIZED)" >&2
             exit 1
           fi
+
+          echo "Architecture verification passed: $NORMALIZED"
 
       - name: Resolve dependencies and plugins
         run: mvn -B --no-transfer-progress dependency:resolve dependency:resolve-plugins
@@ -85,22 +104,48 @@ jobs:
           python3 scripts/osv-scan.py target/bom.json | tee "reports/osv-$VERSION.txt"
           STATUS=${PIPESTATUS[0]}
           set -e
+
           if [ "$STATUS" -eq 2 ]; then
             echo "error: the dependency scan could not run" >&2
             exit 1
           fi
-          echo "dependency scan exit status: $STATUS (1 means findings; see the report)"
+
+          echo "Dependency scan exit status: $STATUS (1 means findings; see report)"
 
       - name: Executable JAR smoke test
         shell: bash
         run: |
           JAR="target/NPS-Network-Port-Scanner-$VERSION.jar"
+
           java -jar "$JAR" --version
           java -jar "$JAR" --help >/dev/null
           java -jar "$JAR" doctor
-          java -jar "$JAR" scan --target 127.0.0.1 --ports 1 --no-ping --color never --log-level off
-          java -jar "$JAR" scan --target 127.0.0.1 --ports 1 --max-probes 0 --no-ping --color never --log-level off \
-            >/dev/null 2>&1 && echo "error: the probe budget must refuse this plan" >&2 && exit 1 || true
+
+          java -jar "$JAR" scan \
+            --target 127.0.0.1 \
+            --ports 1 \
+            --no-ping \
+            --color never \
+            --log-level off
+
+          set +e
+          java -jar "$JAR" scan \
+            --target 127.0.0.1 \
+            --ports 1 \
+            --max-probes 0 \
+            --no-ping \
+            --color never \
+            --log-level off \
+            >/dev/null 2>&1
+          CODE=$?
+          set -e
+
+          if [ "$CODE" -eq 0 ]; then
+            echo "error: the probe budget must refuse this plan" >&2
+            exit 1
+          fi
+
+          echo "Probe budget rejection verified (exit code: $CODE)"
 
       - name: Launcher and paths-with-spaces test (bash)
         if: runner.os != 'Windows'
@@ -108,35 +153,55 @@ jobs:
         run: |
           chmod +x bin/nps
           bin/nps --version
+
           SPACE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nps space.XXXXXX")"
+          trap 'rm -rf "$SPACE_DIR"' EXIT
+
           mkdir -p "$SPACE_DIR/bin"
           cp bin/nps "$SPACE_DIR/bin/"
           cp "target/NPS-Network-Port-Scanner-$VERSION.jar" "$SPACE_DIR/bin/"
+
           "$SPACE_DIR/bin/nps" --version
           "$SPACE_DIR/bin/nps" --help >/dev/null
+
           set +e
-          "$SPACE_DIR/bin/nps" compare --first 1 --second 2 --color never >/dev/null 2>&1
+          "$SPACE_DIR/bin/nps" compare \
+            --first 1 \
+            --second 2 \
+            --color never \
+            >/dev/null 2>&1
           CODE=$?
           set -e
-          echo "launcher exit code for an invalid comparison: $CODE"
+
+          echo "Launcher exit code for invalid comparison: $CODE"
           test "$CODE" -ne 0
-          rm -rf "$SPACE_DIR"
 
       - name: Launcher and paths-with-spaces test (cmd.exe)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           cmd /c "bin\nps.cmd --version"
-          if ($LASTEXITCODE -ne 0) { throw "bin\nps.cmd --version failed" }
+          if ($LASTEXITCODE -ne 0) {
+            throw "bin\nps.cmd --version failed"
+          }
+
           $space = Join-Path $env:RUNNER_TEMP 'nps space'
           New-Item -ItemType Directory -Force -Path (Join-Path $space 'bin') | Out-Null
+
           Copy-Item 'bin\nps.cmd' (Join-Path $space 'bin')
           Copy-Item "target\NPS-Network-Port-Scanner-$env:VERSION.jar" (Join-Path $space 'bin')
+
           cmd /c "`"$space\bin\nps.cmd`" --version"
-          if ($LASTEXITCODE -ne 0) { throw "launcher with spaces failed" }
+          if ($LASTEXITCODE -ne 0) {
+            throw "Launcher with spaces failed"
+          }
+
           cmd /c "`"$space\bin\nps.cmd`" compare --first 1 --second 2 --color never >nul 2>&1"
-          if ($LASTEXITCODE -eq 0) { throw "the launcher must preserve a non-zero exit code" }
-          Write-Host "launcher exit code preserved: $LASTEXITCODE"
+          if ($LASTEXITCODE -eq 0) {
+            throw "The launcher must preserve a non-zero exit code"
+          }
+
+          Write-Host "Launcher exit code preserved: $LASTEXITCODE"
           Remove-Item -Recurse -Force $space
 
       - name: Upload JAR and SBOM
