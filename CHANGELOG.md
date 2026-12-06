@@ -3,6 +3,52 @@
 Remaining release-evidence gaps. No CLI command, report format or stored scan was
 removed; 1.0.2–1.0.5 databases still open and migrate in place.
 
+### Live verification passed; raw capture hang and two ordering races fixed (2026-12-06)
+
+#### Fixed
+
+- **A raw scan could hang forever despite its timeout.** On Linux, `pcap_next_ex`
+  blocked indefinitely on an idle live veth capture even with a 20 ms read
+  timeout, so `drainUntil` never returned. Live verification's SIGQUIT thread
+  dump located it. The capture handle is now non-blocking and
+  `RawScanner.nextPacket` enforces the deadline with bounded polling; response
+  drain, ARP resolution and the ARP sweep all use it. The 60s SIGQUIT bound in
+  the harness turns any future hang into a failure with a thread dump.
+- **Windows CI exposed a result/finish race.** A worker persisted a result and
+  then counted it, so the final flush and stats snapshot could land between both
+  steps (29 stored rows for 28 completed probes), and a straggler could write
+  after completion. Acceptance and the completed counter are now serialised, and
+  the final flush closes acceptance first.
+- **Raw IPv6/loopback produced the wrong error when capture rights were
+  missing.** `ScanCommand` probed the backend before parsing targets, so
+  "permission denied" hid the accurate unsupported-target diagnosis. Targets are
+  parsed and checked first; `RawScanner.ipv6Unsupported` and
+  `loopbackUnsupported` are shared by the CLI and `scan` (`RawUnsupportedTargetTest`).
+- **The interactive menu had no multicast entries and no automated coverage.** It
+  now exposes mDNS/SSDP discovery through the same CLI dispatcher, and a
+  scripted `MenuInput` drives every selection, default, validation error, EOF,
+  Ctrl+C, dispatcher failure and exit (`InteractiveMenuTest`, 13 tests).
+- **Doctor could not describe multicast discovery.** `MulticastCapability` reports
+  membership capability per interface (up, multicast support, non-loopback,
+  address family) without sending traffic, and doctor lists raw IPv6 and raw
+  loopback as unsupported by the backend next to TCP Connect.
+
+#### Verified
+
+- **Raw live IPv4: PASS.** CI run `47609029775` (job `live-netns`, artifact
+  `live-netns-log`) ran real SYN, ACK, FIN, NULL and XMAS probes over a veth
+  pair in Linux namespaces against a real listening service, a closed port and an
+  iptables-filtered port: open/closed/filtered/open\|filtered/unfiltered all
+  matched the expected classification.
+- **Live UDP: PASS** in the same run (open and closed ports).
+- **Live mDNS and SSDP: PASS** in the same run: real PTR query/response and
+  real M-SEARCH/response between network namespaces.
+- **Live multicast on this macOS host: BLOCKED** (`No route to host`); raw on
+  this host is **BLOCKED** (`/dev/bpf0` permission denied). `nps doctor`
+  reports both accurately.
+- **Interactive menu in a real terminal: PASS** (history, invalid selection,
+  mDNS error and exit code 0).
+
 ### Live verification infrastructure and interactive menu (2026-12-05)
 
 #### Fixed

@@ -19,10 +19,10 @@ This release is explicit about what was shown to work and where.
 | TCP connect scan | Implemented, unit-tested, integration-tested (loopback fixtures) |
 | UDP scan | Implemented, unit-tested, integration-tested (loopback fixtures) |
 | Raw SYN/ACK/FIN/NULL/XMAS packet construction | Implemented, unit-tested (outgoing frames + checksums) |
-| Raw live send/receive | Automated harness (`scripts/integration-live.sh`: Linux namespaces, veth, real services); **not run in this environment** (macOS denies BPF), manual procedure remains in `docs/RAW_VERIFICATION.md` |
+| Raw live send/receive | **Verified live (CI run 47609029775)**: real SYN/ACK/FIN/NULL/XMAS segments over veth in Linux namespaces, classified open/closed/open\|filtered/filtered; **BLOCKED on this macOS host** (BPF denied), manual procedure in `docs/RAW_VERIFICATION.md` |
 | Scoped IPv6 targets | Implemented, unit-tested |
-| Raw IPv6 scanning | Unsupported by this backend (NDP/checksum work not implemented; rejected before scanning with `--scan-type tcp-connect` suggested) |
-| Raw loopback scanning | Unsupported by this backend (loopback does not use Ethernet framing; TCP Connect suggested) |
+| Raw IPv6 scanning | **UNSUPPORTED BY THIS BACKEND**: NDP next-hop resolution and IPv6 pseudo-header checksums are not implemented; rejected before scanning with `--scan-type tcp-connect` suggested and reported by `nps doctor` |
+| Raw loopback scanning | **UNSUPPORTED BY THIS BACKEND**: loopback uses `DLT_NULL`, not Ethernet framing; rejected with `--scan-type tcp-connect` and reported by `nps doctor` |
 | Service detection (banners, HTTP, TLS, MySQL, PostgreSQL, Redis, Docker, Elasticsearch, memcached, RDP) | Implemented, integration-tested on loopback |
 | TLS certificate inspection | Implemented, integration-tested with keytool fixtures |
 | Security analysis (protocol-aware) | Implemented, unit-tested |
@@ -34,9 +34,9 @@ This release is explicit about what was shown to work and where.
 | Live progress (percent, states, rate, elapsed, ETA) | Implemented, unit-tested (`ProgressRenderTest`, `ElapsedTimerTest`); elapsed uses a monotonic clock |
 | Explicit raw-to-connect fallback (`--fallback tcp-connect`) | Implemented, unit-tested (`RawFallbackTest`); requested and actual techniques are stored separately |
 | Probe plan, operation ceiling and `--max-duration` | Implemented, unit-tested; deadline closes active sockets |
-| Multicast discovery (mDNS/SSDP) | Implemented, bounded packet/validation unit-tested; live queries verified by the automated Linux harness (or reported BLOCKED); **live multicast not verified in this environment** |
+| Multicast discovery (mDNS/SSDP) | **Verified live (CI run 47609029775)**: real mDNS PTR query/response and SSDP M-SEARCH/response over veth; **BLOCKED on this macOS host** (no multicast route) |
 | Multicast capability reporting | Implemented (`MulticastCapability`); `nps doctor` reports membership capability without sending traffic |
-| Interactive menu | Automated navigation/validation/cancellation tests (`InteractiveMenuTest`); a manual terminal session is still required before claiming manual verification |
+| Interactive menu | Automated navigation/validation/cancellation tests (`InteractiveMenuTest`) **and** a real JLine terminal session (history, invalid selection, mDNS discovery error and exit) **PASS on this host**; a full walkthrough in every terminal type is still required |
 | Multicast command operation budget | Implemented, unit-tested (`MulticastBudget`: group requests, reply count, reply bytes; planned/actual printed) |
 | Discovery deadline regression | Implemented, unit-tested (`DiscoveryDeadlineTest`: blocked probe, sockets closed, workers cancelled, target unchecked) |
 | Resource lifecycle audit | Documented in `docs/RESOURCE_LIFECYCLE.md` (owner, registration, timeout, cancellation, closure path and regression test per resource) |

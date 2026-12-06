@@ -9,18 +9,24 @@ Linux harness and a manual one.
 **Do not report raw scanning or live multicast as verified until the steps below
 actually succeeded, and only on networks you own or are authorised to test.**
 
-## Current status in this repository checkout
+## Current status
 
 | Capability | Status | Evidence |
 | --- | --- | --- |
 | Raw packet construction | Verified | `TcpProbeTest`, `RawPacketTest` |
-| Raw live send/receive (IPv4) | **BLOCKED on the macOS build host** — BPF access denied (`/dev/bpf0`) | `nps doctor`; harness not run here |
+| Raw live send/receive (IPv4) | **PASS in Linux CI run `47609029775`**: SYN → open/closed/filtered, ACK → unfiltered/unfiltered/filtered, FIN → open\|filtered/closed, NULL → closed, XMAS → closed. **BLOCKED on the macOS build host** — BPF access denied (`/dev/bpf0`) | `.github/workflows/raw-live.yml` job `live-netns`, artifact `live-netns-log` |
 | Raw IPv6 scanning | **UNSUPPORTED by this backend** (NDP next-hop resolution and IPv6 pseudo-header checksums are not implemented) | rejected before scanning with the accurate message and exit 3; `nps doctor` |
 | Raw loopback scanning | **UNSUPPORTED by this backend** (loopback does not use Ethernet framing; `DLT_NULL`) | rejected before scanning with the accurate message and exit 3; `nps doctor` |
-| Live mDNS/SSDP discovery | **BLOCKED on the macOS build host** — `No route to host` from the real multicast join | real CLI and real interactive terminal; `nps doctor` reports membership capability only |
+| Live mDNS/SSDP discovery | **PASS in Linux CI run `47609029775`**: a real mDNS PTR query and a real SSDP M-SEARCH got real responses from the target namespace; **BLOCKED on the macOS build host** — `No route to host` from the real multicast join | mDNS and SSDP responder logs in the same artifact |
 | Interactive menu | Automated tests PASS **and** a real terminal session PASS | `InteractiveMenuTest` + manual run below |
 
 A blocked capability is reported as **BLOCKED — NOT VERIFIED**, never as a pass.
+
+A real hang found during live verification was fixed at its source: the pcap
+read timeout is not honoured for an idle live veth capture on Linux
+(`pcap_next_ex` blocked forever). The capture handle is now non-blocking and
+`RawScanner.nextPacket` enforces every deadline with bounded polling; the live
+run's thread dump is what located it.
 
 ## Automated Linux harness
 
@@ -59,7 +65,11 @@ Expected classification for each live technique:
 The script exits `0` when every live check passed, `77` when a prerequisite or
 capability is **BLOCKED** (the reason is printed), and `1` when a live check
 failed. The JSON report of every scan is kept and matched against those expected
-states; a missing row is a failure, not a timeout excuse.
+states; a missing row is a failure, not a timeout excuse. Every command runs
+under a 60s SIGQUIT bound, so a hang fails with a JVM thread dump instead of
+looking like an infrastructure timeout. The last verified run (`47609029775` on
+Ubuntu 24.04) passed all checks; each scan's output is uploaded in the
+`live-netns-log` artifact.
 
 The manual, privileged job `live-netns` in `.github/workflows/raw-live.yml` runs
 the same script on `ubuntu-24.04`. It is opt-in and never part of the required CI
