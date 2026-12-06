@@ -152,17 +152,23 @@ PY
 then
     fail "fixture setup: the TCP service on port 8000 did not start"
 fi
+echo "test target reachable: 8000 listening, 8001 closed, 8002 filtered, UDP 9999/9998"
 
 # --- live scans ----------------------------------------------------------
 scan_live() { # label technique [extra args...]
     local label=$1
     local technique=$2
     shift 2
-    ip netns exec "$PROBE_NS" "$JAVA_BIN" -jar "$JAR" scan --no-ping \
+    echo "== $label: live $technique scan of $TARGET_IP ports $* =="
+    ip netns exec "$PROBE_NS" timeout -s QUIT -k 10 120 "$JAVA_BIN" -jar "$JAR" scan --no-ping \
         --target "$TARGET_IP" --interface "$PROBE_IF" --scan-type "$technique" \
         --max-duration 60 --output "$label" --format json --overwrite "$@" \
         >"$WORK/$label.out" 2>&1
     local code=$?
+    if [ $code -eq 124 ]; then
+        fail "$label: $technique scan hung (bounded at 120s); thread dump in $WORK/$label.out"
+        return 1
+    fi
     if [ $code -ne 0 ]; then
         fail "$label: $technique scan exited $code: $(tail -3 "$WORK/$label.out" | tr '\n' ' ')"
         return 1
@@ -240,9 +246,14 @@ fi
 multicast_live() { # label protocol
     local label=$1
     local protocol=$2
-    ip netns exec "$PROBE_NS" "$JAVA_BIN" -jar "$JAR" scan --discover --multicast "$protocol" \
+    echo "== $label: live $protocol discovery on $PROBE_IF =="
+    ip netns exec "$PROBE_NS" timeout -s QUIT -k 10 120 "$JAVA_BIN" -jar "$JAR" scan --discover --multicast "$protocol" \
         --interface "$PROBE_IF" --timeout 5000 >"$WORK/$label.out" 2>&1
     local code=$?
+    if [ $code -eq 124 ]; then
+        fail "$label: $protocol discovery hung (bounded at 120s); thread dump in $WORK/$label.out"
+        return
+    fi
     if [ $code -ne 0 ]; then
         local message
         message=$(grep -oE 'error: .*' "$WORK/$label.out" | tail -1)
