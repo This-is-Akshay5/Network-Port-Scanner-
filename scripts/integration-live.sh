@@ -27,7 +27,11 @@ PROBE_IF=veth-probe
 TARGET_IF=veth-target
 PROBE_IP=10.211.55.1
 TARGET_IP=10.211.55.2
-WORK=$(mktemp -d)
+# Every scan's stdout/stderr is kept under target/ so CI can upload it as
+# evidence even when a check fails or a scan hangs.
+WORK=$(pwd)/target/live-verification
+rm -rf "$WORK"
+mkdir -p "$WORK"
 FAILURES=0
 BLOCKERS=0
 SUMMARY=()
@@ -60,7 +64,6 @@ cleanup() {
             ip netns del "$ns" >/dev/null 2>&1 || true
         fi
     done
-    rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM
 
@@ -160,14 +163,18 @@ scan_live() { # label technique [extra args...]
     local technique=$2
     shift 2
     echo "== $label: live $technique scan of $TARGET_IP ports $* =="
-    ip netns exec "$PROBE_NS" timeout -s QUIT -k 10 120 "$JAVA_BIN" -jar "$JAR" scan --no-ping \
+    ip netns exec "$PROBE_NS" timeout -s QUIT -k 10 60 "$JAVA_BIN" -jar "$JAR" scan --no-ping \
         --target "$TARGET_IP" --interface "$PROBE_IF" --scan-type "$technique" \
         --max-duration 60 --output "$label" --format json --overwrite "$@" \
         >"$WORK/$label.out" 2>&1
     local code=$?
-    if [ $code -eq 124 ]; then
-        fail "$label: $technique scan hung (bounded at 120s); thread dump in $WORK/$label.out"
-        return 1
+    if [ $code -eq 124 ] || [ $code -eq 137 ]; then
+        # A hang is a failure, never a pass. Print the JVM thread dump that
+        # SIGQUIT produced so the blocking frame is visible in the job log.
+        echo "--- $label thread dump ---"
+        grep -A12 '^"' "$WORK/$label.out" | head -40
+        fail "$label: $technique scan hung (bounded at 60s); full output in $WORK/$label.out"
+        exit 1
     fi
     if [ $code -ne 0 ]; then
         fail "$label: $technique scan exited $code: $(tail -3 "$WORK/$label.out" | tr '\n' ' ')"
@@ -247,12 +254,14 @@ multicast_live() { # label protocol
     local label=$1
     local protocol=$2
     echo "== $label: live $protocol discovery on $PROBE_IF =="
-    ip netns exec "$PROBE_NS" timeout -s QUIT -k 10 120 "$JAVA_BIN" -jar "$JAR" scan --discover --multicast "$protocol" \
+    ip netns exec "$PROBE_NS" timeout -s QUIT -k 10 60 "$JAVA_BIN" -jar "$JAR" scan --discover --multicast "$protocol" \
         --interface "$PROBE_IF" --timeout 5000 >"$WORK/$label.out" 2>&1
     local code=$?
-    if [ $code -eq 124 ]; then
-        fail "$label: $protocol discovery hung (bounded at 120s); thread dump in $WORK/$label.out"
-        return
+    if [ $code -eq 124 ] || [ $code -eq 137 ]; then
+        echo "--- $label thread dump ---"
+        grep -A12 '^"' "$WORK/$label.out" | head -40
+        fail "$label: $protocol discovery hung (bounded at 60s); full output in $WORK/$label.out"
+        exit 1
     fi
     if [ $code -ne 0 ]; then
         local message
