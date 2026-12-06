@@ -43,7 +43,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeoutException;
 
 /**
  * Raw packet scanning backend built on Pcap4J/libpcap (macOS, Linux) and
@@ -279,6 +278,17 @@ public final class RawScanner implements Closeable {
                         + " does not use Ethernet framing (" + handle.getDlt() + ")",
                         prerequisiteFor(nif.getName()));
             }
+            // Never rely on the pcap read timeout: on Linux a blocking
+            // pcap_next_ex on an idle veth can wait indefinitely, which would
+            // ignore every scan deadline. Non-blocking reads are bounded by
+            // nextPacket below.
+            try {
+                handle.setBlockingMode(PcapHandle.BlockingMode.NONBLOCKING);
+            } catch (NotOpenException e) {
+                handle.close();
+                throw new CapabilityException("capture handle closed while configuring it: "
+                        + describe(e), prerequisiteFor(nif.getName()));
+            }
             Inet4Address localAddress = null;
             int mask = -1;
             for (PcapAddress address : nif.getAddresses()) {
@@ -513,18 +523,43 @@ public final class RawScanner implements Closeable {
     private void drainUntil(long deadlineNanos, int targetInt, ScanTechnique technique,
                             Map<Integer, CapturedResponse> responses) {
         while (System.nanoTime() < deadlineNanos) {
-            try {
-                Packet packet = handle.getNextPacketEx();
-                byte[] raw = packet.getRawData();
-                inspect(raw, targetInt, technique, responses, System.nanoTime());
-            } catch (TimeoutException e) {
-                // Read timeout: loop until the overall deadline.
-            } catch (PcapNativeException | NotOpenException e) {
-                return;
-            } catch (java.io.EOFException e) {
+            if (Thread.currentThread().isInterrupted()) {
                 return;
             }
+            Packet packet;
+            try {
+                packet = nextPacket(deadlineNanos);
+            } catch (NotOpenException e) {
+                return;
+            }
+            if (packet == null) {
+                return;
+            }
+            inspect(packet.getRawData(), targetInt, technique, responses, System.nanoTime());
         }
+    }
+
+    /**
+     * Reads one packet from the non-blocking capture handle, waiting no longer
+     * than the deadline. A pcap read timeout alone is not trusted: on Linux an
+     * idle live capture has been observed blocking in pcap_next_ex forever, so
+     * the deadline is enforced here with bounded polling. Returns {@code null}
+     * at the deadline or on interruption.
+     */
+    private Packet nextPacket(long deadlineNanos) throws NotOpenException {
+        while (System.nanoTime() < deadlineNanos) {
+            Packet packet = handle.getNextPacket();
+            if (packet != null) {
+                return packet;
+            }
+            try {
+                Thread.sleep(1L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return null;
     }
 
     private void inspect(byte[] raw, int targetInt, ScanTechnique technique,
@@ -618,34 +653,36 @@ public final class RawScanner implements Closeable {
             handle.sendPacket(ethernet.build());
             long deadline = System.nanoTime() + Math.max(200, timeoutMs) * 1_000_000L;
             while (System.nanoTime() < deadline) {
+                Packet packet;
                 try {
-                    Packet packet = handle.getNextPacketEx();
-                    byte[] raw = packet.getRawData();
-                    Optional<int[]> parsed = PacketInspector.arpSender(raw);
-                    if (parsed.isEmpty()) {
-                        continue;
-                    }
-                    int[] values = parsed.get();
-                    if (values[0] != 2) { // ARP reply
-                        continue;
-                    }
-                    if (values[1] != targetInt) {
-                        continue;
-                    }
-                    int offset = values[3];
-                    if (raw.length < offset + 14) {
-                        continue;
-                    }
-                    byte[] mac = new byte[6];
-                    System.arraycopy(raw, offset + 8, mac, 0, 6);
-                    return MacAddress.getByAddress(mac);
-                } catch (TimeoutException e) {
-                    // keep waiting until deadline
+                    packet = nextPacket(deadline);
+                } catch (NotOpenException e) {
+                    return null;
                 }
+                if (packet == null) {
+                    break;
+                }
+                byte[] raw = packet.getRawData();
+                Optional<int[]> parsed = PacketInspector.arpSender(raw);
+                if (parsed.isEmpty()) {
+                    continue;
+                }
+                int[] values = parsed.get();
+                if (values[0] != 2) { // ARP reply
+                    continue;
+                }
+                if (values[1] != targetInt) {
+                    continue;
+                }
+                int offset = values[3];
+                if (raw.length < offset + 14) {
+                    continue;
+                }
+                byte[] mac = new byte[6];
+                System.arraycopy(raw, offset + 8, mac, 0, 6);
+                return MacAddress.getByAddress(mac);
             }
         } catch (PcapNativeException | NotOpenException e) {
-            return null;
-        } catch (java.io.EOFException e) {
             return null;
         }
         return null;
@@ -712,25 +749,30 @@ public final class RawScanner implements Closeable {
                 if (control != null && (control.isCancelled() || control.isExpired())) {
                     break;
                 }
+                Packet packet;
                 try {
-                    byte[] raw = handle.getNextPacketEx().getRawData();
-                    Optional<int[]> parsed = PacketInspector.arpSender(raw);
-                    if (parsed.isEmpty() || parsed.get()[0] != 2) {
-                        continue;
+                    packet = nextPacket(deadline);
+                } catch (NotOpenException e) {
+                    break;
+                }
+                if (packet == null) {
+                    break;
+                }
+                byte[] raw = packet.getRawData();
+                Optional<int[]> parsed = PacketInspector.arpSender(raw);
+                if (parsed.isEmpty() || parsed.get()[0] != 2) {
+                    continue;
+                }
+                int senderIp = parsed.get()[1];
+                if (awaited.contains(senderIp)) {
+                    try {
+                        alive.add(InetAddress.getByAddress(intToBytes(senderIp)));
+                    } catch (java.net.UnknownHostException ignored) {
+                        // 4-byte address can never be unknown; defensive only.
                     }
-                    int senderIp = parsed.get()[1];
-                    if (awaited.contains(senderIp)) {
-                        try {
-                            alive.add(InetAddress.getByAddress(intToBytes(senderIp)));
-                        } catch (java.net.UnknownHostException ignored) {
-                            // 4-byte address can never be unknown; defensive only.
-                        }
-                    }
-                } catch (TimeoutException e) {
-                    // keep waiting
                 }
             }
-        } catch (PcapNativeException | NotOpenException | java.io.EOFException e) {
+        } catch (PcapNativeException | NotOpenException e) {
             // Return what was observed so far; callers report discovery limitations.
         }
         return alive;
