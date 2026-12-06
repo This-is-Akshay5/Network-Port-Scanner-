@@ -54,7 +54,7 @@ jobs:
   live-netns:
     name: Live raw IPv4/UDP/multicast (isolated Linux namespaces)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
 
     # This job is opt-in and never part of the required CI signal. It runs the
     # real scanner in an isolated veth topology (scripts/integration-live.sh).
