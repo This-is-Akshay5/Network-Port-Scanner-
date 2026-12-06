@@ -92,5 +92,5 @@ jobs:
           name: live-netns-log
           path: |
             live-netns.log
-            target/live-verification/*.out
+            target/live-verification/*
           if-no-files-found: warn

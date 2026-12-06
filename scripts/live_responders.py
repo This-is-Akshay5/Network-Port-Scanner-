@@ -60,25 +60,32 @@ def multicast_socket(group, port, local_ip):
 
 def serve_mdns(local_ip):
     sock = multicast_socket(MDNS_GROUP, MDNS_PORT, local_ip)
+    print(f"mDNS responder bound to {local_ip}:{MDNS_PORT}", flush=True)
     while True:
-        data, _ = sock.recvfrom(9000)
+        data, peer = sock.recvfrom(9000)
+        print(f"mDNS packet {len(data)} bytes from {peer[0]}:{peer[1]}", flush=True)
         if len(data) < 12 or (data[2] & 0x80):
             continue  # only answer genuine queries, never our own response
         sock.sendto(MDNS_RESPONSE, (MDNS_GROUP, MDNS_PORT))
+        print("mDNS response sent", flush=True)
 
 
 def serve_ssdp(local_ip):
     sock = multicast_socket(SSDP_GROUP, SSDP_PORT, local_ip)
+    print(f"SSDP responder bound to {local_ip}:{SSDP_PORT}", flush=True)
     while True:
-        data, _ = sock.recvfrom(9000)
+        data, peer = sock.recvfrom(9000)
+        print(f"SSDP packet {len(data)} bytes from {peer[0]}:{peer[1]}", flush=True)
         if not data.startswith(b"M-SEARCH"):
             continue
         sock.sendto(ssdp_response(local_ip), (SSDP_GROUP, SSDP_PORT))
+        print("SSDP response sent", flush=True)
 
 
 def serve_udp(local_ip, port):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((local_ip, port))
+    print(f"UDP echo bound to {local_ip}:{port}", flush=True)
     while True:
         _, peer = sock.recvfrom(9000)
         sock.sendto(b"nps-live-udp", peer)

@@ -137,12 +137,16 @@ fi
 # Port 9999: listening UDP echo (open). Port 9998: no listener (closed by ICMP).
 ip netns exec "$TARGET_NS" python3 -m http.server 8000 --bind "$TARGET_IP" \
     >"$WORK/http.log" 2>&1 &
+HTTP_PID=$!
 ip netns exec "$TARGET_NS" python3 "$SCRIPT_DIR/live_responders.py" udp "$TARGET_IP" 9999 \
     >"$WORK/udp.log" 2>&1 &
+UDP_PID=$!
 ip netns exec "$TARGET_NS" python3 "$SCRIPT_DIR/live_responders.py" mdns "$TARGET_IP" \
     >"$WORK/mdns.log" 2>&1 &
+MDNS_PID=$!
 ip netns exec "$TARGET_NS" python3 "$SCRIPT_DIR/live_responders.py" ssdp "$TARGET_IP" \
     >"$WORK/ssdp.log" 2>&1 &
+SSDP_PID=$!
 ip netns exec "$TARGET_NS" iptables -A INPUT -p tcp --dport 8002 -j DROP ||
     blocked "iptables cannot install the filtered-port rule (CAP_NET_ADMIN missing in the target namespace)"
 sleep 1
@@ -156,6 +160,16 @@ then
     fail "fixture setup: the TCP service on port 8000 did not start"
 fi
 echo "test target reachable: 8000 listening, 8001 closed, 8002 filtered, UDP 9999/9998"
+sleep 1
+for pair in "http:$HTTP_PID" "udp:$UDP_PID" "mdns:$MDNS_PID" "ssdp:$SSDP_PID"; do
+    name=${pair%%:*}
+    pid=${pair#*:}
+    if ! kill -0 "$pid" 2>/dev/null; then
+        fail "$name responder exited during startup: $(tail -2 "$WORK/$name.log" | tr '\n' ' ')"
+    fi
+    echo "--- $name fixture log ---"
+    head -3 "$WORK/$name.log"
+done
 
 # --- live scans ----------------------------------------------------------
 scan_live() { # label technique [extra args...]
