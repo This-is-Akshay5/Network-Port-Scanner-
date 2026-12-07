@@ -86,7 +86,7 @@ echo "   invalid usage exit $CODE, probe budget refusal exit $BUDGET"
 echo "==> notices and documentation"
 test -s "$WORK/$NAME/THIRD-PARTY-NOTICES.md"
 test -s "$WORK/$NAME/SECURITY.md"
-grep -q "Backup and restore" "$WORK/$NAME/README.md"
+grep -q "Scan history and local data" "$WORK/$NAME/README.md"
 
 echo "==> packaged launcher"
 "$WORK/$NAME/bin/nps" --version
