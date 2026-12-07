@@ -45,7 +45,7 @@ jobs:
           grep -q "Raw packet backend" raw-doctor.txt
 
       - name: Upload report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: raw-capability-report
           path: raw-doctor.txt
@@ -87,7 +87,7 @@ jobs:
 
       - name: Upload live verification evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: live-netns-log
           path: |
