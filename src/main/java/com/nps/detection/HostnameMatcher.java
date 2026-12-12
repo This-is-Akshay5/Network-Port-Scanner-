@@ -63,6 +63,17 @@ public final class HostnameMatcher {
         return commonName != null && matchesPattern(expected, commonName);
     }
 
+    /**
+     * True when the certificate asserts at least one IP address SAN. Used to
+     * decide whether an IP literal comparison is meaningful at all.
+     */
+    public static boolean hasIpAddressName(X509Certificate certificate) {
+        List<String> dnsNames = new ArrayList<>();
+        List<String> ipNames = new ArrayList<>();
+        collectNames(certificate, dnsNames, ipNames);
+        return !ipNames.isEmpty();
+    }
+
     static void collectNames(X509Certificate certificate, List<String> dnsNames,
                              List<String> ipNames) {
         Collection<List<?>> names;

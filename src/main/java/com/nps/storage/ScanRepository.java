@@ -158,6 +158,51 @@ public final class ScanRepository implements AutoCloseable {
         }
     }
 
+    /** Port-state counts of the results already stored for one scan. */
+    public record StoredCounts(long open, long closed, long filtered, long errors) {
+
+        public static final StoredCounts EMPTY = new StoredCounts(0L, 0L, 0L, 0L);
+    }
+
+    /**
+     * Counts port states from persisted results. An aborted or interrupted scan
+     * uses these counts instead of reporting zeroed counters for work that was
+     * already durable. The mapping matches the live scan counters: ERROR is
+     * counted as an error, every non-definitive state as filtered.
+     */
+    synchronized StoredCounts storedCounts(long scanId) {
+        String sql = "SELECT state, COUNT(*) FROM results WHERE scan_id = ? GROUP BY state";
+        long open = 0;
+        long closed = 0;
+        long filtered = 0;
+        long errors = 0;
+        try (PreparedStatement statement = database.connection().prepareStatement(sql)) {
+            statement.setLong(1, scanId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    String raw = rows.getString(1);
+                    long total = rows.getLong(2);
+                    PortState state;
+                    try {
+                        state = PortState.valueOf(raw);
+                    } catch (IllegalArgumentException | NullPointerException e) {
+                        filtered += total;
+                        continue;
+                    }
+                    switch (state) {
+                        case OPEN -> open += total;
+                        case CLOSED -> closed += total;
+                        case ERROR -> errors += total;
+                        default -> filtered += total;
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new StorageException("cannot count stored results: " + e.getMessage(), e);
+        }
+        return new StoredCounts(open, closed, filtered, errors);
+    }
+
     synchronized void writeFinish(ScanLease lease, ScanStatus status, long open, long closed,
                                   long filtered, long errors, Instant finishedAt) {
         requireActive(lease);

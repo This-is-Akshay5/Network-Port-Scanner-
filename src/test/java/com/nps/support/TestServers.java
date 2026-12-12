@@ -68,6 +68,58 @@ public final class TestServers {
         return server;
     }
 
+    /** A deterministic per-connection protocol script for detection tests. */
+    public interface Script {
+        void handle(Socket socket) throws IOException;
+    }
+
+    /**
+     * Server that runs a fixed script for every accepted connection. Used to
+     * emulate protocol greetings and request/response exchanges without any
+     * external network access.
+     */
+    public static ServerSocket scriptServer(int port, Script script) throws IOException {
+        ServerSocket server = new ServerSocket(port, 50, InetAddress.getLoopbackAddress());
+        var sessions = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+        Thread thread = new Thread(() -> {
+            while (!server.isClosed()) {
+                try {
+                    Socket socket = server.accept();
+                    // Each exchange runs on its own thread: a detector may open an
+                    // idle connection first, and a serialized fixture would then
+                    // never answer the follow-up request.
+                    sessions.execute(() -> {
+                        try (socket) {
+                            socket.setSoTimeout(2_000);
+                            script.handle(socket);
+                        } catch (IOException e) {
+                            // A single failed exchange must not stop the fixture.
+                        }
+                    });
+                } catch (IOException e) {
+                    return;
+                }
+            }
+        }, "test-script-server");
+        thread.setDaemon(true);
+        thread.start();
+        return server;
+    }
+
+    /** Reads and discards up to {@code length} bytes of a request. */
+    public static byte[] readFully(Socket socket, int length) throws IOException {
+        byte[] data = new byte[length];
+        int offset = 0;
+        while (offset < length) {
+            int read = socket.getInputStream().read(data, offset, length - offset);
+            if (read < 0) {
+                break;
+            }
+            offset += read;
+        }
+        return offset == length ? data : java.util.Arrays.copyOf(data, offset);
+    }
+
     /** Server that accepts connections and never sends anything. */
     public static ServerSocket silentServer() throws IOException {
         ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());

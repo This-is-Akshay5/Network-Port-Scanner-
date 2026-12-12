@@ -1,5 +1,7 @@
 package com.nps.models;
 
+import java.util.Locale;
+
 public enum Protocol {
     TCP("tcp"),
     UDP("udp");
@@ -18,7 +20,7 @@ public enum Protocol {
         if (raw == null) {
             throw new IllegalArgumentException("protocol is required");
         }
-        return switch (raw.trim().toLowerCase()) {
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
             case "tcp" -> TCP;
             case "udp" -> UDP;
             case "both" -> throw new IllegalArgumentException(

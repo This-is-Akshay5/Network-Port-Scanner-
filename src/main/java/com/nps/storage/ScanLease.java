@@ -119,14 +119,34 @@ public final class ScanLease implements ScanSink {
         }
         ScanStatus status = cause instanceof InterruptedException
                 ? ScanStatus.INTERRUPTED : ScanStatus.FAILED;
+        finishWithStoredCounts(status);
+    }
+
+    /**
+     * Flushes buffered work and records a terminal state whose counters are
+     * counted from the persisted results, so an aborted scan reports the work it
+     * really completed instead of zeros. A database failure here is recorded but
+     * never replaces the original interruption cause. Returns whether the
+     * terminal state was written.
+     */
+    private boolean finishWithStoredCounts(ScanStatus status) {
         try {
             flush();
-            repository.writeFinish(this, status, 0, 0, 0, 0, Instant.now());
+        } catch (RuntimeException e) {
+            // Keep going: the stored rows are still the best available evidence.
+            terminalPersistenceFailed = true;
+        }
+        try {
+            ScanRepository.StoredCounts counts = repository.storedCounts(scanId);
+            repository.writeFinish(this, status, counts.open(), counts.closed(),
+                    counts.filtered(), counts.errors(), Instant.now());
             finished = true;
             terminalStatus = status;
+            return true;
         } catch (RuntimeException e) {
             terminalPersistenceFailed = true;
             terminalStatus = status;
+            return false;
         }
     }
 
@@ -143,15 +163,7 @@ public final class ScanLease implements ScanSink {
         }
         try {
             if (!finished) {
-                try {
-                    flush();
-                    repository.writeFinish(this, ScanStatus.FAILED, 0, 0, 0, 0, Instant.now());
-                    terminalStatus = ScanStatus.FAILED;
-                } catch (RuntimeException e) {
-                    terminalPersistenceFailed = true;
-                    terminalStatus = ScanStatus.FAILED;
-                }
-                finished = true;
+                finishWithStoredCounts(ScanStatus.FAILED);
             }
         } finally {
             closed = true;

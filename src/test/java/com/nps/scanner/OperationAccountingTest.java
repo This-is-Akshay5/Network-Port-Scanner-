@@ -105,10 +105,25 @@ class OperationAccountingTest {
             assertNotNull(result);
             Map<String, Long> kinds = budget.actualByKind();
             assertEquals(1L, kinds.get("tls-inspection"), kinds.toString());
-            assertEquals(2L, kinds.getOrDefault("tls-legacy", 0L),
-                    "both legacy attempts reserve an operation before they start: " + kinds);
-            assertEquals(ProbeBudget.TLS_OPERATIONS_PER_HTTPS_PROBE, budget.acquired());
-            assertFalse(budget.tryAcquire("tls-inspection"),
+            long legacy = kinds.getOrDefault("tls-legacy", 0L);
+            assertTrue(legacy == 1L || legacy == 2L,
+                    "one legacy attempt is made, or two when the JVM allows the first one: "
+                            + kinds);
+            if (legacy == 1L) {
+                // JDK 21 blocks TLS 1.1 by policy; the second, equally doomed
+                // connection is skipped rather than opened.
+                assertEquals("blocked-by-jvm-policy",
+                        result.details().get("tlsDeprecatedProtocols"), kinds.toString());
+            }
+            assertEquals(1L + legacy, budget.acquired(),
+                    "every started TLS operation is charged exactly once");
+
+            ProbeBudget.RuntimeBudget bound =
+                    new ProbeBudget.RuntimeBudget(ProbeBudget.TLS_OPERATIONS_PER_HTTPS_PROBE);
+            assertTrue(bound.tryAcquire("tls-inspection"));
+            assertTrue(bound.tryAcquire("tls-legacy"));
+            assertTrue(bound.tryAcquire("tls-legacy"));
+            assertFalse(bound.tryAcquire("tls-legacy"),
                     "the planned TLS maximum must be a hard bound");
         }
     }

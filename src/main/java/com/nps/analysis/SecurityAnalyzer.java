@@ -512,6 +512,14 @@ public final class SecurityAnalyzer {
                             + " has no subject alternative name matching the scanned host",
                     "Issue a certificate whose SAN entries cover the host names clients use."));
         }
+        if ("false".equalsIgnoreCase(details.get("certServerAuthEku"))) {
+            findings.add(tls(result, identity, "NPS-028", Severity.MEDIUM,
+                    "TLS certificate is not valid for server authentication",
+                    "The extended key usage of the certificate on port " + result.port()
+                            + " does not include serverAuth, so clients that enforce EKU will"
+                            + " reject it",
+                    "Issue a certificate whose extended key usage includes serverAuth."));
+        }
         if ("false".equalsIgnoreCase(details.get("certChainTrusted"))
                 && !"true".equalsIgnoreCase(details.get("certSelfSigned"))) {
             findings.add(tls(result, identity, "NPS-025", Severity.MEDIUM,

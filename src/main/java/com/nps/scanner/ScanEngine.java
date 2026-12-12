@@ -411,6 +411,11 @@ public final class ScanEngine {
             ScanResult result = new ScanResult(outcome.target(), outcome.port(), outcome.protocol(),
                     outcome.technique(), outcome.state(), service, outcome.evidence(),
                     Instant.now(), outcome.durationMs(), outcome.confidence(), outcome.error());
+            // Findings are computed before the lock (pure local analysis) and
+            // written inside it, so a finding can never land after the final
+            // flush and be lost from the finished scan.
+            List<Finding> findings = outcome.state() == PortState.OPEN
+                    ? analyzer.analyze(result) : List.of();
             synchronized (completionLock) {
                 if (!acceptingResults) {
                     // The scan is finishing; a late result must never be stored
@@ -418,14 +423,12 @@ public final class ScanEngine {
                     return;
                 }
                 sink.accept(result);
+                for (Finding finding : findings) {
+                    sink.acceptFinding(finding);
+                }
                 updateCounters(outcome.state());
             }
             listener.onResult(result);
-                        if (outcome.state() == PortState.OPEN) {
-                for (Finding finding : analyzer.analyze(result)) {
-                    sink.acceptFinding(finding);
-                }
-            }
         } catch (StorageException e) {
             // Losing persisted results silently would make a broken scan look complete.
             persistenceError.compareAndSet(null, e.getMessage());

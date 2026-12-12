@@ -76,12 +76,17 @@ public final class PlatformInfo {
     }
 
     private static boolean isWindowsOs(String name) {
-        return name.toLowerCase(Locale.ROOT).contains("win");
+        // "Darwin" contains the letters "win", so a substring test would classify
+        // macOS as Windows. Windows system properties start with "Windows".
+        String lower = name.toLowerCase(Locale.ROOT).trim();
+        return lower.startsWith("windows") || lower.startsWith("win32")
+                || lower.startsWith("winnt");
     }
 
     private static boolean isMacOs(String name) {
-        String lower = name.toLowerCase(Locale.ROOT);
-        return lower.contains("mac") || lower.contains("darwin");
+        String lower = name.toLowerCase(Locale.ROOT).trim();
+        return lower.startsWith("mac") || lower.contains("darwin")
+                || lower.contains("mac os") || lower.contains("macos");
     }
 
     private static boolean isLinuxOs(String name) {

@@ -193,7 +193,7 @@ public final class InteractiveMenu {
                 if (technique == null) {
                     return Integer.MIN_VALUE;
                 }
-                String normalized = technique.toLowerCase();
+                String normalized = technique.toLowerCase(java.util.Locale.ROOT);
                 if (!normalized.equals("syn") && !normalized.equals("ack")
                         && !normalized.equals("fin") && !normalized.equals("null")
                         && !normalized.equals("xmas")) {

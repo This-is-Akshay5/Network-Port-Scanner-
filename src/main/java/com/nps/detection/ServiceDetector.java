@@ -47,6 +47,12 @@ public final class ServiceDetector {
     private static final int MAX_BANNER_BYTES = 4096;
     private static final Pattern SOFTWARE_VERSION =
             Pattern.compile("(?i)([A-Za-z][A-Za-z0-9._+-]{1,32})/(\\d+(?:\\.\\d+){1,5})");
+    /** RFC 4253 identification string: SSH-protoversion-softwareversion. */
+    private static final Pattern SSH_IDENT =
+            Pattern.compile("^SSH-(?:2\\.0|1\\.99|1\\.5)-[\\x21-\\x7E]{1,64}$");
+    /** PostgreSQL SSLRequest: int32 length 8, int32 code 80877103. */
+    private static final byte[] POSTGRES_SSL_REQUEST =
+            {0, 0, 0, 8, 0x04, (byte) 0xD2, 0x16, 0x2F};
     private static final DateTimeFormatter CERT_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z", Locale.ROOT);
 
@@ -368,49 +374,209 @@ public final class ServiceDetector {
                 details);
     }
 
+    /**
+     * Reads the greeting of a port's expected service and validates it against
+     * that protocol. The port number alone never establishes an identity: when
+     * the greeting does not match, the banner is classified by what it actually
+     * proves (for example a valid HTTP response on port 21).
+     */
     private Detection detectBanner(Target target, int port, String service, boolean parseSoftware,
                                    ScanControl control, ProbeBudget.RuntimeBudget runtime) {
-        try (SocketScope scope = connect(target, port, control, runtime)) {
+        return probeBanner(target, port, port, service, control, runtime);
+    }
+
+    /**
+     * Visible for tests: probes {@code connectPort} with the expected protocol of
+     * {@code reportedPort}. This makes greeting validation testable without
+     * binding a privileged service port; production always uses the same port for
+     * the connection and the report.
+     */
+    Detection detectExpected(Target target, int connectPort, int reportedPort, String service) {
+        return probeBanner(target, connectPort, reportedPort, service, null, null);
+    }
+
+    private Detection probeBanner(Target target, int connectPort, int port, String service,
+                                  ScanControl control, ProbeBudget.RuntimeBudget runtime) {
+        try (SocketScope scope = connect(target, connectPort, control, runtime)) {
             Socket socket = scope.socket();
             if (socket == null) {
                 return Detection.none(service + " connection failed");
             }
-            String banner = readBanner(socket.getInputStream());
+            byte[] raw;
+            try {
+                raw = readBannerBytes(socket.getInputStream());
+            } catch (SocketTimeoutException e) {
+                // A server that waits for a request sends no greeting. That is not a
+                // probe failure: the generic probe can still identify it.
+                raw = new byte[0];
+            }
+            String banner = printable(new String(raw, StandardCharsets.ISO_8859_1));
             if (banner.isEmpty()) {
+                // A silent greeting proves nothing. A generic probe can still find
+                // real protocol evidence, for example HTTP on port 21.
+                Detection generic = detectGenericBanner(target, connectPort, control, runtime);
+                if (generic.service().known()) {
+                    return generic;
+                }
                 return new Detection(new ServiceInfo(service, null, null, "",
                         Confidence.LOW, Map.of("note", "port-based identification only; no banner received")),
                         "no banner received on " + port);
             }
-            String product = null;
-            String version = null;
-            if (parseSoftware) {
-                // SSH banners look like: SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13
-                String[] parts = banner.split("-", 3);
-                if (parts.length >= 3) {
-                    String software = parts[2].split("\\s+")[0];
-                    int underscore = software.indexOf('_');
-                    if (underscore > 0) {
-                        product = software.substring(0, underscore);
-                        version = software.substring(underscore + 1);
-                    } else {
-                        product = software;
-                    }
-                }
-            } else {
-                Matcher matcher = SOFTWARE_VERSION.matcher(banner);
-                if (matcher.find()) {
-                    product = matcher.group(1);
-                    version = matcher.group(2);
-                } else {
-                    product = firstToken(banner);
-                }
+            Detection validated = validateGreeting(service, banner, raw, socket);
+            if (validated != null) {
+                return validated;
             }
-            ServiceInfo info = new ServiceInfo(service, product, version, banner,
-                    Confidence.MEDIUM, Map.of());
-            return new Detection(info, service + " banner: " + abbreviate(banner, 120));
+            return identifyBanner(target, port, banner, raw, control, runtime,
+                    "port " + port + " did not answer with a valid " + service + " greeting");
         } catch (IOException e) {
             return Detection.none(service + " probe failed: " + e.getClass().getSimpleName());
         }
+    }
+
+    /** Protocol-specific greeting validation; {@code null} when not proven. */
+    private Detection validateGreeting(String service, String banner, byte[] raw, Socket socket)
+            throws IOException {
+        return switch (service) {
+            case "ssh" -> sshDetection(banner);
+            case "ftp" -> ftpDetection(banner);
+            case "smtp" -> smtpDetection(banner, socket);
+            case "pop3" -> pop3Detection(banner);
+            case "imap" -> imapDetection(banner);
+            case "telnet" -> telnetDetection(banner, raw);
+            default -> null;
+        };
+    }
+
+    private static Detection sshDetection(String banner) {
+        String first = firstLine(banner);
+        String identification = first.split("\\s+", 2)[0];
+        if (!SSH_IDENT.matcher(identification).matches()) {
+            return null;
+        }
+        String software = identification.substring(identification.indexOf('-', 4) + 1);
+        String product = software;
+        String version = null;
+        int underscore = software.indexOf('_');
+        if (underscore > 0) {
+            product = software.substring(0, underscore);
+            version = software.substring(underscore + 1);
+        }
+        return new Detection(new ServiceInfo("ssh", product, version, first,
+                Confidence.HIGH, Map.of("identification", identification)),
+                "SSH identification string: " + abbreviate(first, 120));
+    }
+
+    private static Detection ftpDetection(String banner) {
+        String first = firstLine(banner);
+        if (!first.matches("^220[- ].+")) {
+            return null;
+        }
+        String lower = first.toLowerCase(Locale.ROOT);
+        if (lower.contains("smtp") || lower.contains("esmtp")) {
+            return null; // An SMTP greeting is also 220; do not call it FTP.
+        }
+        String product = null;
+        String version = null;
+        Matcher matcher = SOFTWARE_VERSION.matcher(first);
+        if (matcher.find()) {
+            product = matcher.group(1);
+            version = matcher.group(2);
+        }
+        boolean named = lower.contains("ftp");
+        Confidence confidence = named ? Confidence.HIGH : Confidence.MEDIUM;
+        return new Detection(new ServiceInfo("ftp", product, version, first, confidence,
+                Map.of("greeting", first, "greetingCode", "220")),
+                "FTP greeting (220): " + abbreviate(first, 120));
+    }
+
+    /**
+     * SMTP needs a syntactically valid 220 greeting and a 250 answer to a
+     * standard EHLO exchange. EHLO is a read-only capability query; no
+     * authentication or mail transaction is attempted.
+     */
+    private Detection smtpDetection(String banner, Socket socket) throws IOException {
+        String first = firstLine(banner);
+        if (!first.matches("^220[- ].+")) {
+            return null;
+        }
+        if (firstLine(banner).length() > 512) {
+            return null;
+        }
+        String reply;
+        try {
+            socket.getOutputStream().write("EHLO nps.invalid\r\n".getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            reply = readBanner(socket.getInputStream());
+        } catch (IOException e) {
+            // No EHLO answer: the 220 greeting alone does not prove SMTP, so let
+            // the generic classification look at the greeting instead.
+            return null;
+        }
+        String replyFirst = firstLine(reply);
+        if (!replyFirst.matches("^250[- ].+") && !replyFirst.equals("250")) {
+            return null;
+        }
+        String lower = reply.toLowerCase(Locale.ROOT);
+        boolean capability = lower.contains("size") || lower.contains("pipelining")
+                || lower.contains("starttls") || lower.contains("8bitmime")
+                || lower.contains("enhancedstatuscodes") || lower.contains("smtp");
+        Map<String, String> details = new LinkedHashMap<>();
+        details.put("greeting", first);
+        details.put("ehloResponse", replyFirst);
+        String product = null;
+        String version = null;
+        Matcher matcher = SOFTWARE_VERSION.matcher(first);
+        if (matcher.find()) {
+            product = matcher.group(1);
+            version = matcher.group(2);
+        }
+        return new Detection(new ServiceInfo("smtp", product, version, first,
+                capability ? Confidence.HIGH : Confidence.MEDIUM, details),
+                "SMTP greeting (220) and EHLO answer (250)");
+    }
+
+    private static Detection pop3Detection(String banner) {
+        String first = firstLine(banner);
+        if (!first.matches("(?i)^\\+OK(\\s.*)?$")) {
+            return null;
+        }
+        return new Detection(new ServiceInfo("pop3", null, null, first, Confidence.HIGH,
+                Map.of("greeting", first)), "POP3 greeting (+OK)");
+    }
+
+    private static Detection imapDetection(String banner) {
+        String first = firstLine(banner);
+        if (!first.matches("(?i)^\\* (OK|PREAUTH)(\\s.*)?$")) {
+            return null;
+        }
+        return new Detection(new ServiceInfo("imap", null, null, first, Confidence.HIGH,
+                Map.of("greeting", first)), "IMAP greeting (* OK / * PREAUTH)");
+    }
+
+    /**
+     * Telnet is only identified from protocol evidence: Telnet option negotiation
+     * bytes (IAC, 0xFF) or a login prompt. A bare successful connection to port 23
+     * proves nothing.
+     */
+    private static Detection telnetDetection(String banner, byte[] raw) {
+        boolean negotiation = false;
+        for (byte value : raw) {
+            if ((value & 0xFF) == 0xFF) {
+                negotiation = true;
+                break;
+            }
+        }
+        String lower = banner.toLowerCase(Locale.ROOT);
+        boolean prompt = lower.contains("login:") || lower.contains("password:")
+                || lower.contains("username:") || lower.contains("telnet");
+        if (!negotiation && !prompt) {
+            return null;
+        }
+        String evidence = negotiation ? "Telnet option negotiation bytes (IAC) received"
+                : "Telnet login prompt received";
+        return new Detection(new ServiceInfo("telnet", null, null, banner,
+                negotiation ? Confidence.HIGH : Confidence.MEDIUM,
+                Map.of("evidence", evidence)), evidence);
     }
 
     private Detection detectGenericBanner(Target target, int port, ScanControl control,
@@ -453,22 +619,50 @@ public final class ServiceDetector {
                     Confidence.LOW, Map.of("note", "port-based identification only")),
                     "no banner received; service unknown");
         }
-        String printable = printable(banner);
-        if (printable.startsWith("HTTP/")) {
+        return identifyBanner(target, port, printable(banner), banner.getBytes(StandardCharsets.ISO_8859_1),
+                control, runtime, "no recognised greeting");
+    }
+
+    /**
+     * Identifies a service from a banner that was not read on its usual port.
+     * Only protocol signatures count as evidence; anything else stays unknown at
+     * LOW confidence with the raw banner preserved in a bounded, escaped form.
+     */
+    private Detection identifyBanner(Target target, int port, String banner, byte[] raw,
+                                     ScanControl control, ProbeBudget.RuntimeBudget runtime,
+                                     String negativeEvidence) {
+        String first = firstLine(banner);
+        if (first.startsWith("HTTP/")) {
             Map<String, String> details = new LinkedHashMap<>();
-            details.put("httpStatus", firstLine(printable));
-            ServiceInfo info = parseHttpInfo(printable, "http", details);
-            return new Detection(info, "HTTP response on non-standard port: " + firstLine(printable));
+            details.put("httpStatus", first);
+            ServiceInfo info = parseHttpInfo(banner, "http", details);
+            return new Detection(info, "HTTP response on port " + port + ": " + abbreviate(first, 120));
         }
-        // A TLS alert or handshake record is not a banner. When the peer spoke TLS,
-        // protocol evidence supersedes the unrecognised bytes.
+        Detection ssh = sshDetection(banner);
+        if (ssh != null) {
+            return ssh;
+        }
+        Detection pop3 = pop3Detection(banner);
+        if (pop3 != null) {
+            return pop3;
+        }
+        Detection imap = imapDetection(banner);
+        if (imap != null) {
+            return imap;
+        }
+        Detection ftp = ftpDetection(banner);
+        if (ftp != null) {
+            return ftp;
+        }
+        // A TLS record or alert is protocol evidence, not an unrecognised banner.
         Detection tls = detectHttps(target, port, control, runtime);
         if (tls.service().known()) {
             return tls;
         }
-        return new Detection(new ServiceInfo("unknown", null, null, printable,
-                Confidence.LOW, Map.of("note", "unrecognized banner; service unknown")),
-                "unrecognized banner: " + abbreviate(printable, 100));
+        return new Detection(new ServiceInfo("unknown", null, null, banner,
+                Confidence.LOW, Map.of("note", "unrecognized banner; service unknown",
+                        "detail", negativeEvidence)),
+                negativeEvidence + "; unrecognized banner: " + abbreviate(banner, 100));
     }
 
     private Detection detectMySql(Target target, int port, ScanControl control,
@@ -516,17 +710,64 @@ public final class ServiceDetector {
             }
             OutputStream out = socket.getOutputStream();
             // SSLRequest: length 8, code 80877103. Not an authentication attempt.
-            out.write(new byte[]{0, 0, 0, 8, 0x04, (byte) 0xD2, 0x16, 0x2F});
+            out.write(POSTGRES_SSL_REQUEST);
             out.flush();
             int response = socket.getInputStream().read();
-            if (response == 'S' || response == 'N') {
-                ServiceInfo info = new ServiceInfo("postgresql", "PostgreSQL", null,
-                        "SSLRequest answered with '" + (char) response + "'", Confidence.HIGH,
-                        Map.of("sslRequestResponse", Character.toString((char) response)));
-                return new Detection(info, "PostgreSQL SSLRequest answered with '"
-                        + (char) response + "'");
+            if (response != 'S' && response != 'N') {
+                return Detection.none("unexpected PostgreSQL SSLRequest response");
             }
-            return Detection.none("unexpected PostgreSQL SSLRequest response");
+            Map<String, String> details = new LinkedHashMap<>();
+            details.put("sslRequestResponse", Character.toString((char) response));
+            details.put("fingerprint", "SSLRequest (int32 length 8, code 80877103)");
+            if (response == 'S') {
+                // 'S' means "continue with TLS". A genuine server therefore sends a
+                // TLS record next; without it the single byte is not enough.
+                byte[] header = readFully(socket.getInputStream(), 5);
+                String prefix = "S" + new String(header, StandardCharsets.ISO_8859_1);
+                if (prefix.startsWith("SSH-")) {
+                    // Not PostgreSQL: the peer sent an SSH identification string.
+                    Detection ssh = sshDetection(prefix + readBanner(socket.getInputStream()));
+                    if (ssh != null) {
+                        return ssh;
+                    }
+                }
+                boolean tlsRecord = header.length == 5 && (header[0] & 0xFF) == 0x16
+                        && (header[1] & 0xFF) == 0x03 && (header[2] & 0xFF) <= 0x04;
+                if (tlsRecord) {
+                    details.put("sslRequestFollowedByTls", "true");
+                    return new Detection(new ServiceInfo("postgresql", "PostgreSQL", null,
+                            "SSLRequest answered 'S'; TLS record followed", Confidence.HIGH,
+                            details),
+                            "PostgreSQL SSLRequest answered 'S' and a TLS record followed");
+                }
+                details.put("note", "SSLRequest answered 'S' but no TLS record followed");
+                return new Detection(new ServiceInfo("postgresql", null, null,
+                        "SSLRequest answered 'S' without a TLS handshake", Confidence.LOW, details),
+                        "SSLRequest answered 'S' but no TLS handshake followed; identity unconfirmed");
+            }
+            // 'N' means the connection stays in plain text and the server now
+            // expects a StartupMessage. A second SSLRequest is an invalid startup
+            // packet, so a genuine PostgreSQL server answers with 'E'
+            // (ErrorResponse). No credential and no database is touched.
+            boolean errorResponse = false;
+            try {
+                out.write(POSTGRES_SSL_REQUEST);
+                out.flush();
+                errorResponse = postgresErrorResponse(socket.getInputStream());
+            } catch (IOException e) {
+                errorResponse = false;
+            }
+            if (errorResponse) {
+                details.put("startupErrorResponse", "true");
+                return new Detection(new ServiceInfo("postgresql", "PostgreSQL", null,
+                        "SSLRequest answered 'N'; protocol ErrorResponse followed",
+                        Confidence.HIGH, details),
+                        "PostgreSQL SSLRequest answered 'N' and a protocol ErrorResponse followed");
+            }
+            details.put("note", "SSLRequest answered 'N' but no protocol ErrorResponse followed");
+            return new Detection(new ServiceInfo("postgresql", null, null,
+                    "SSLRequest answered 'N' only", Confidence.LOW, details),
+                    "SSLRequest answered 'N' only; identity unconfirmed");
         } catch (IOException e) {
             return Detection.none("PostgreSQL probe failed: " + e.getClass().getSimpleName());
         }
@@ -542,17 +783,25 @@ public final class ServiceDetector {
             socket.getOutputStream().write("PING\r\n".getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
             String line = readLine(socket.getInputStream());
-            if (line.startsWith("+PONG") || line.startsWith("-NOAUTH") || line.startsWith("-ERR")) {
-                Map<String, String> details = new LinkedHashMap<>();
-                details.put("pingResponse", line);
-                if (line.startsWith("+PONG")) {
-                    details.put("pingWithoutAuth", "true");
-                } else if (line.toUpperCase(Locale.ROOT).startsWith("-NOAUTH")) {
-                    details.put("authenticationRequired", "true");
-                }
-                ServiceInfo info = new ServiceInfo("redis", "Redis", null, line,
-                        Confidence.HIGH, details);
-                return new Detection(info, "Redis PING response: " + line);
+            String upper = line.toUpperCase(Locale.ROOT);
+            Map<String, String> details = new LinkedHashMap<>();
+            details.put("pingResponse", line);
+            if (line.startsWith("+PONG")) {
+                details.put("pingWithoutAuth", "true");
+                return new Detection(new ServiceInfo("redis", "Redis", null, line,
+                        Confidence.HIGH, details), "Redis PING response: " + line);
+            }
+            if (upper.startsWith("-NOAUTH") || upper.startsWith("-WRONGPASS")
+                    || upper.startsWith("-AUTH")) {
+                details.put("authenticationRequired", "true");
+                return new Detection(new ServiceInfo("redis", "Redis", null, line,
+                        Confidence.HIGH, details), "Redis PING response: " + line);
+            }
+            if (line.startsWith("-ERR") && redisSpecificError(upper)) {
+                // A RESP error only proves the peer answered a Redis-style error on
+                // this connection; it is weaker than +PONG or -NOAUTH.
+                return new Detection(new ServiceInfo("redis", null, null, line,
+                        Confidence.LOW, details), "generic error reply on a Redis probe: " + line);
             }
             return Detection.none("unexpected Redis response");
         } catch (IOException e) {
@@ -709,7 +958,58 @@ public final class ServiceDetector {
         return readBanner(socket.getInputStream());
     }
 
+    /** True only for error texts that a Redis server itself produces. */
+    private static boolean redisSpecificError(String upper) {
+        return upper.contains("UNKNOWN COMMAND") || upper.contains("WRONG NUMBER OF ARGUMENTS")
+                || upper.contains("NOAUTH") || upper.contains("NOPERM")
+                || upper.contains("READONLY");
+    }
+
+    /**
+     * Validates a PostgreSQL ErrorResponse ('E', int32 length, field codes). The
+     * SQLSTATE field ('C' plus five ASCII alphanumerics) must be present.
+     */
+    private static boolean postgresErrorResponse(InputStream in) throws IOException {
+        if (in.read() != 'E') {
+            return false;
+        }
+        byte[] lengthBytes = readFully(in, 4);
+        if (lengthBytes.length < 4) {
+            return false;
+        }
+        int length = ((lengthBytes[0] & 0xFF) << 24) | ((lengthBytes[1] & 0xFF) << 16)
+                | ((lengthBytes[2] & 0xFF) << 8) | (lengthBytes[3] & 0xFF);
+        if (length < 8 || length > MAX_BANNER_BYTES) {
+            return false;
+        }
+        byte[] body = readFully(in, length - 4);
+        if (body.length < length - 4) {
+            return false;
+        }
+        for (int index = 0; index + 6 <= body.length; index++) {
+            if (body[index] != 'C') {
+                continue;
+            }
+            boolean sqlState = true;
+            for (int offset = 1; offset <= 5; offset++) {
+                int c = body[index + offset] & 0xFF;
+                if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) {
+                    sqlState = false;
+                    break;
+                }
+            }
+            if (sqlState) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private String readBanner(InputStream in) throws IOException {
+        return printable(new String(readBannerBytes(in), StandardCharsets.ISO_8859_1));
+    }
+
+    private byte[] readBannerBytes(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[512];
         long deadline = System.nanoTime() + readTimeoutMs * 1_000_000L;
@@ -728,7 +1028,7 @@ public final class ServiceDetector {
                 break;
             }
         }
-        return printable(out.toString(StandardCharsets.ISO_8859_1));
+        return out.toByteArray();
     }
 
     private String readLine(InputStream in) throws IOException {

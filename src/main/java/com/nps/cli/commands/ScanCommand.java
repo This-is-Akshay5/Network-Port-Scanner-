@@ -196,7 +196,10 @@ public final class ScanCommand {
             }
 
             if (args.flag("discover")) {
-                return discoverOnly(targets, discovery, base, verbose);
+                // The same validated option set drives discovery, so an explicit
+                // --timeout and --interface are honoured in discovery-only mode.
+                return discoverOnly(targets, discovery, buildOptions(args, base, technique, true),
+                        verbose);
             }
 
             if (args.has("ports") && args.has("top-ports")) {
@@ -205,7 +208,7 @@ public final class ScanCommand {
             String portSpec;
             if (args.has("top-ports")) {
                 String top = args.value("top-ports").orElseThrow();
-                portSpec = switch (top.trim().toLowerCase()) {
+                portSpec = switch (top.trim().toLowerCase(java.util.Locale.ROOT)) {
                     case "common", "36" -> "common";
                     case "100", "top100" -> "top100";
                     case "1000", "top1000" -> "top1000";
@@ -221,6 +224,9 @@ public final class ScanCommand {
             }
 
             long budget = args.longValue("max-probes", base.maxProbes());
+            if (budget < 1) {
+                throw new UsageException("--max-probes must be at least 1 (got " + budget + ")");
+            }
             ProbeBudget.Plan plan = ProbeBudget.plan(targets.size(), ports.size(),
                     args.intValue("retries", base.retries()),
                     args.flag("service-detection") || args.flag("banner-grab"));
@@ -231,7 +237,7 @@ public final class ScanCommand {
             }
 
             ResultFilter filter = Filters.fromArgs(args);
-            ScanOptions options = buildOptions(args, base, technique);
+            ScanOptions options = buildOptions(args, base, technique, false);
             if (technique.requiresRawBackend() && verbose) {
                 context.out().println(context.ansi().dim("raw backend: " + rawStatus.summary()));
             }
@@ -380,11 +386,16 @@ public final class ScanCommand {
         return resolved;
     }
 
-    private int discoverOnly(List<Target> targets, DiscoveryMode discovery, AppConfig base,
+    private int discoverOnly(List<Target> targets, DiscoveryMode discovery, ScanOptions options,
                              boolean verbose) {
-        DiscoveryService service = new DiscoveryService(base.timeoutMs(), base.interfaceName());
+        DiscoveryService service = new DiscoveryService(options.timeoutMs(),
+                options.interfaceName());
         DiscoveryResult result = service.discover(targets, discovery, context.control());
         context.out().println(context.ansi().bold("Host discovery"));
+        context.out().println(TerminalOutput.kv("Mode", discovery.id()));
+        context.out().println(TerminalOutput.kv("Timeout", options.timeoutMs() + " ms"));
+        context.out().println(TerminalOutput.kv("Interface", options.interfaceName() == null
+                ? "system default" : options.interfaceName()));
         context.out().println(TerminalOutput.kv("Targets", Integer.toString(targets.size())));
         context.out().println(TerminalOutput.kv("Responsive", Integer.toString(result.alive().size())));
         for (String limitation : result.limitations()) {
@@ -437,7 +448,8 @@ public final class ScanCommand {
         return base.family();
     }
 
-    private ScanOptions buildOptions(CliArgs args, AppConfig base, ScanTechnique technique) {
+    private ScanOptions buildOptions(CliArgs args, AppConfig base, ScanTechnique technique,
+                                     boolean discoveryOnly) {
         IpPreference preference = resolveFamily(args, base);
         DiscoveryMode discovery = args.flag("no-ping") ? DiscoveryMode.NONE : base.discovery();
         ResultFilter filter = Filters.fromArgs(args);
@@ -449,8 +461,8 @@ public final class ScanCommand {
                     .retries(args.intValue("retries", base.retries()))
                     .threads(args.intValue("threads", base.threads()))
                     .rateLimit(args.intValue("rate", base.rate()))
-                    .serviceDetection(args.flag("service-detection"))
-                    .bannerGrab(args.flag("banner-grab"))
+                    .serviceDetection(!discoveryOnly && args.flag("service-detection"))
+                    .bannerGrab(!discoveryOnly && args.flag("banner-grab"))
                     .discovery(discovery)
                     .family(preference)
                     .maxTargets(args.intValue("max-targets", base.maxTargets()))
