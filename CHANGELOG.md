@@ -1,3 +1,76 @@
+## Unreleased — reliability, correctness and security remediation (2026-12-12)
+
+No CLI command, report format or stored scan was removed; existing databases still
+open and migrate in place. Version stays 1.0.6.
+
+### Fixed
+
+- **The default-gateway lookup could stall on a full output pipe.** `DefaultRoute.run`
+  waited for the system command to exit before it read the merged output, so a command
+  that wrote more than the pipe buffer blocked on its own write and the lookup always
+  timed out. Output is now drained on a separate thread while the caller waits, still
+  bounded to 64 KiB and still discarded and reaped on timeout or interruption
+  (`NetworkPlatformHelpersTest.largeChildOutputIsDrainedWhileTheChildRuns`).
+- **Packaging permissions were not verified.** The release verifier now fails when
+  `bin/nps` or any `scripts/*.sh` is not executable after extraction, so a ZIP built on
+  a platform that drops the mode cannot ship silently.
+- **Discovery lost responsive hosts behind a slow target.** Results were collected in
+  submission order, so a slow early target blocked collection and later targets that
+  had already answered were marked unchecked when the deadline expired. Results are now
+  consumed in completion order (`ExecutorCompletionService`), assembled back in target
+  order for deterministic output, and a completed probe keeps its result even when it
+  consumed the last operation of the discovery budget (`DiscoveryCompletionOrderTest`).
+- **Service identity came from the port number.** FTP, SMTP, POP3, IMAP and Telnet are
+  now identified only from valid protocol greetings (FTP 220, SMTP 220 plus a 250 EHLO
+  answer, POP3 `+OK`, IMAP `* OK`/`* PREAUTH`, Telnet IAC negotiation or a login
+  prompt); a valid HTTP response on port 21 or 23 is reported as HTTP. An unrecognised
+  greeting stays UNKNOWN at LOW confidence.
+- **PostgreSQL accepted one byte as proof, and Redis accepted any `-ERR`.** A single
+  `S`/`N` answer is now LOW confidence: `S` must be followed by a TLS record and `N` by
+  a protocol ErrorResponse with a SQLSTATE field. An SSH identification string on port
+  5432 is reported as SSH. Redis requires `+PONG`, `-NOAUTH`/`-WRONGPASS`/`-AUTH`, or a
+  Redis-specific error, which stays LOW confidence (`ServiceProtocolValidationTest`).
+- **Interrupted scans reported zeroed counters.** `ScanLease.abort` and `close` now
+  count persisted results (`ScanRepository.storedCounts`) before writing the terminal
+  state, so an interrupted scan keeps its real open/closed/filtered/error counts. A
+  finished scan is still finalized exactly once (`InterruptedAccountingTest`).
+- **`scan --discover` ignored explicit options.** Discovery-only mode now uses the same
+  validated option set as a scan, so `--timeout`, `--interface` and `--max-targets`
+  apply; the effective mode, timeout and interface are printed.
+- **`--max-probes 0` became an internal failure.** It is now a usage error (exit 2).
+- **Noncanonical addresses and non-ASCII digits were accepted.** `127.1`, integer-form
+  IPv4, non-ASCII digits in targets, ports and numeric options, and DNS lookups hidden
+  inside a CIDR block are rejected; internationalized host names are converted with
+  IDN before lookup.
+- **Locale-sensitive normalization.** Command, option, enum and preset normalization
+  uses `Locale.ROOT`, so a Turkish locale no longer breaks `scan` or `--interface`.
+- **Darwin was classified as Windows.** Both start with the letters "win" in a
+  substring test; Windows detection now requires a `Windows`/`Win32`/`WinNT` prefix.
+- **Neighbour-cache parsing could report the wrong host.** Both MAC notations are
+  parsed (colon and hyphen, with or without leading zeros) and exactly six octets are
+  required; an address must match a complete token, so `10.0.0.1` no longer matches
+  `10.0.0.10`.
+- **Default-route discovery could hang and misread localized output.** The command is
+  bounded before its output is read, the lowest-metric default route wins, a zero
+  gateway is skipped, and the Windows parser no longer depends on English headings.
+- **Any IPv4 frame could be read as ARP.** The Ethernet type must be ARP (also behind
+  one 802.1Q tag), with Ethernet hardware type, IPv4 protocol type, 6/4 address lengths
+  and a request/reply operation (`ArpFrameValidationTest`).
+- **TLS findings over-claimed.** An IP literal is compared only against an IP address
+  SAN, so an IP scan of a name-based certificate no longer reports a hostname mismatch;
+  server-auth extended key usage is checked (NPS-028), and a protocol blocked by JVM
+  policy skips the second doomed legacy connection instead of opening it.
+- **A TLS finding could land after the final flush.** Findings are computed before the
+  completion lock and written inside it with their result, so none is lost.
+
+### Verified
+
+- `mvn -B clean verify`: 413 tests, 0 failures, 0 errors, 0 skipped.
+- `./scripts/package.sh` and `./scripts/verify-dist.sh`: PASS (checksum, hygiene,
+  extraction, JAR, help, exit codes, paths with spaces, launcher, SBOM, notices).
+- Platform parsers, the interruption path and the new protocol checks are tested with
+  deterministic fixtures only; no test contacts a public host and none needs root.
+
 ## 1.0.6 — 2026-12-04
 
 Remaining release-evidence gaps. No CLI command, report format or stored scan was

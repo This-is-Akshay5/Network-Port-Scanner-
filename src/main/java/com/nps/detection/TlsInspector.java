@@ -149,9 +149,17 @@ public final class TlsInspector {
                 details.put("certRevocationChecked", "false");
                 details.put("certSelfSigned", selfSignedStatus(leaf));
                 details.put("certChainTrusted", chainTrusted(chain));
-                details.put("certHostnameMatch",
-                        host == null || host.isBlank() ? "unknown"
-                                : Boolean.toString(HostnameMatcher.matches(host, leaf)));
+                details.put("certServerAuthEku", serverAuthEku(leaf));
+                // An IP literal can only match through an IP address SAN. Without
+                // one, the comparison is not meaningful and stays unknown rather
+                // than producing a hostname-mismatch finding for every IP scan.
+                if (host == null || host.isBlank()
+                        || (ipLiteral && !HostnameMatcher.hasIpAddressName(leaf))) {
+                    details.put("certHostnameMatch", "unknown");
+                } else {
+                    details.put("certHostnameMatch",
+                            Boolean.toString(HostnameMatcher.matches(host, leaf)));
+                }
             } else {
                 details.put("certChainTrusted", "unknown");
                 details.put("certHostnameMatch", "unknown");
@@ -202,6 +210,10 @@ public final class TlsInspector {
                                                     ProbeBudget.RuntimeBudget runtime) {
         List<String> accepted = new ArrayList<>();
         String note = "none";
+        // When the JVM policy blocks one legacy protocol it blocks every older
+        // one with the same constraint, so the second attempt is skipped instead
+        // of opening another doomed connection.
+        boolean blockedByPolicy = false;
         for (String protocol : List.of("TLSv1.1", "TLSv1")) {
             if (terminal(control)) {
                 note = accepted.isEmpty() ? "cancelled-or-expired" : note;
@@ -232,11 +244,13 @@ public final class TlsInspector {
                 accepted.add(protocol);
             } catch (IllegalArgumentException e) {
                 note = "blocked-by-jvm-policy";
+                blockedByPolicy = true;
             } catch (IOException e) {
                 String message = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT);
                 if (message.contains("protocol is disabled") || message.contains("no appropriate protocol")
                         || message.contains("algorithm constraints")) {
                     note = "blocked-by-jvm-policy";
+                    blockedByPolicy = true;
                 } else if (accepted.isEmpty()) {
                     note = "refused-or-unavailable";
                 }
@@ -250,6 +264,10 @@ public final class TlsInspector {
                         // best effort
                     }
                 }
+            }
+            if (blockedByPolicy) {
+                // The same JVM policy disables every older protocol.
+                break;
             }
         }
         return new LegacyProbe(accepted, note);
@@ -279,6 +297,24 @@ public final class TlsInspector {
         } catch (Exception e) {
             // Equal names but the signature does not verify with the same key: the
             // certificate may be issued by a CA that reuses the subject name.
+            return "unknown";
+        }
+    }
+
+    /**
+     * Extended key usage: a certificate that explicitly declares its usages must
+     * include serverAuth (1.3.6.1.5.5.7.3.1). An absent extension is reported as
+     * unknown, not as a failure.
+     */
+    private static String serverAuthEku(X509Certificate certificate) {
+        try {
+            List<String> usages = certificate.getExtendedKeyUsage();
+            if (usages == null || usages.isEmpty()) {
+                return "unknown";
+            }
+            return Boolean.toString(usages.contains("1.3.6.1.5.5.7.3.1")
+                    || usages.contains("2.5.29.37.0"));
+        } catch (java.security.cert.CertificateParsingException e) {
             return "unknown";
         }
     }

@@ -145,15 +145,42 @@ public final class PacketInspector {
                 quotedSrcPort, quotedDstPort));
     }
 
+    /**
+     * Validates an Ethernet ARP frame and returns
+     * {@code [operation, senderIp, targetIp, arpOffset]}.
+     *
+     * <p>Only a real ARP frame over Ethernet/IPv4 is accepted: the Ethernet type
+     * must be 0x0806 (also behind one 802.1Q tag), the hardware type must be
+     * Ethernet, the protocol type must be IPv4, the address lengths must be 6 and
+     * 4, and the operation must be a request or a reply. Anything else, including
+     * a truncated frame, is rejected so unrelated traffic can never establish a
+     * host-discovery result.
+     */
     public static Optional<int[]> arpSender(byte[] frame) {
-        if (etherType(frame) != ETHERTYPE_ARP && l3Offset(frame) < 0) {
+        if (frame == null) {
             return Optional.empty();
         }
-        int offset = etherType(frame) == ETHERTYPE_ARP ? 14 : l3Offset(frame);
+        int offset = -1;
+        int type = etherType(frame);
+        if (type == ETHERTYPE_ARP) {
+            offset = 14;
+        } else if (type == ETHERTYPE_VLAN && frame.length >= 18) {
+            int inner = ((frame[16] & 0xFF) << 8) | (frame[17] & 0xFF);
+            offset = inner == ETHERTYPE_ARP ? 18 : -1;
+        }
         if (offset < 0 || frame.length < offset + 28) {
             return Optional.empty();
         }
+        int hardwareType = readShort(frame, offset);
+        int protocolType = readShort(frame, offset + 2);
+        int hardwareLength = frame[offset + 4] & 0xFF;
+        int protocolLength = frame[offset + 5] & 0xFF;
         int operation = readShort(frame, offset + 6);
+        if (hardwareType != 1 || protocolType != ETHERTYPE_IPV4
+                || hardwareLength != 6 || protocolLength != 4
+                || (operation != 1 && operation != 2)) {
+            return Optional.empty();
+        }
         int senderIp = readInt(frame, offset + 14);
         int targetIp = readInt(frame, offset + 24);
         return Optional.of(new int[]{operation, senderIp, targetIp, offset});

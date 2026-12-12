@@ -59,7 +59,10 @@ public final class PortParser {
             throw new IllegalArgumentException("empty port value in: " + context);
         }
         for (int i = 0; i < text.length(); i++) {
-            if (!Character.isDigit(text.charAt(i))) {
+            char c = text.charAt(i);
+            // ASCII digits only: Character.isDigit and Integer.parseInt also
+            // accept non-ASCII digits, which must not reach a port number.
+            if (c < '0' || c > '9') {
                 throw new IllegalArgumentException("invalid port '" + text + "' in: " + context);
             }
         }

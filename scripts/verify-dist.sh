@@ -52,6 +52,15 @@ rm -rf "$WORK"
 mkdir -p "$WORK"
 unzip -q "$ARCHIVE" -d "$WORK"
 
+echo "==> executable permissions"
+for launcher in "$WORK/$NAME/bin/nps" "$WORK/$NAME"/scripts/*.sh; do
+    if [ ! -x "$launcher" ]; then
+        echo "error: $launcher is not executable after extraction" >&2
+        exit 1
+    fi
+done
+echo "   launchers and scripts keep their executable bit"
+
 # Every CLI check below runs against a throwaway data directory: verification
 # must never read, compare or modify the operator's real scan history.
 export NPS_HOME="$WORK/nps-home"

@@ -3,6 +3,7 @@ package com.nps.models;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.util.Locale;
 
 public enum AddressFamily {
     IPV4("inet"),
@@ -32,7 +33,7 @@ public enum AddressFamily {
         if (raw == null) {
             throw new IllegalArgumentException("address family is required");
         }
-        return switch (raw.trim().toLowerCase()) {
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
             case "ipv4", "4", "inet" -> IPV4;
             case "ipv6", "6", "inet6" -> IPV6;
             default -> throw new IllegalArgumentException("unknown address family: " + raw);

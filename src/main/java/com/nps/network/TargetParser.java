@@ -226,18 +226,42 @@ public final class TargetParser {
             return;
         }
 
-        if (!HOSTNAME.matcher(spec).matches()) {
+        // Numeric and dotted forms that are not four decimal octets are rejected.
+        // InetAddress.getByName would otherwise accept noncanonical forms such as
+        // "127.1" or the integer form "2130706433" through a name lookup.
+        if (spec.chars().allMatch(c -> (c >= '0' && c <= '9') || c == '.')) {
+            errors.add("invalid IPv4 address: " + abbrev(spec)
+                    + " (four decimal octets are required)");
+            return;
+        }
+        String asciiSpec = spec;
+        if (spec.chars().anyMatch(c -> c > 0x7F && Character.isDigit(c))) {
+            errors.add("invalid target syntax: " + abbrev(spec)
+                    + " (non-ASCII digits are not accepted)");
+            return;
+        }
+        if (spec.chars().anyMatch(c -> c > 0x7F)) {
+            // Internationalized host names are converted with IDN before any
+            // lookup; the original text is kept for display and storage.
+            try {
+                asciiSpec = java.net.IDN.toASCII(spec, java.net.IDN.ALLOW_UNASSIGNED);
+            } catch (IllegalArgumentException e) {
+                errors.add("invalid internationalized host name: " + abbrev(spec));
+                return;
+            }
+        }
+        if (!HOSTNAME.matcher(asciiSpec).matches()) {
             errors.add("invalid target syntax: " + abbrev(spec));
             return;
         }
         try {
-            List<InetAddress> addresses = resolver.resolve(spec, preference);
+            List<InetAddress> addresses = resolver.resolve(asciiSpec, preference);
             if (addresses.isEmpty()) {
                 errors.add("host " + spec + " resolved to no addresses");
                 return;
             }
             for (InetAddress address : addresses) {
-                add(targets, new Target(spec, spec.toLowerCase(Locale.ROOT), address), maxTargets);
+                add(targets, new Target(spec, asciiSpec.toLowerCase(Locale.ROOT), address), maxTargets);
             }
         } catch (ResolutionException e) {
             errors.add(e.getMessage());

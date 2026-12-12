@@ -101,9 +101,15 @@ started twice. `ScanRepository.beginScan`/`endScan` refuse a second concurrent s
 in one process, and a persistence failure stops the engine and records the scan as
 `FAILED` instead of losing results silently.
 
-**Interruption is a normal outcome.** `ScanControl` carries the cancellation flag. The
-first Ctrl+C stops submitting new probes, drains in-flight work, marks the scan
-`INTERRUPTED` and exits with the partial report. A second Ctrl+C exits immediately.
+**Interruption is a normal outcome.** `ScanControl` carries the cancellation flag. Ctrl+C
+(SIGINT) runs a shutdown hook that cancels the control, which closes every registered
+socket so blocked connect and read calls unwind, then finalizes the active scan as
+`INTERRUPTED` with the counters counted from the results already on disk, and exits. The
+hook is short because it only drains the last buffer batch and writes one row; a second
+Ctrl+C is not needed and does not force a faster exit, because the JVM runs hooks to
+completion. Verified behaviour (`InterruptedAccountingTest`, `ScanCancellationTest`):
+completed probes stay stored, counters are not zeroed, and a finished scan cannot be
+finalized twice.
 
 **Config is immutable.** `AppConfig` is a validated record; command-line flags derive new
 instances instead of mutating shared state. `ConfigStore` reads and writes the properties

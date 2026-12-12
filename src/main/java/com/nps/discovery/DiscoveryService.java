@@ -23,14 +23,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -371,9 +372,12 @@ public final class DiscoveryService {
         };
         int poolSize = Math.min(32, Math.max(1, targets.size()));
         ExecutorService pool = Executors.newFixedThreadPool(poolSize, factory);
+        // Results are consumed in completion order, not submission order. A slow
+        // early target therefore cannot hide a later target that already
+        // answered: every completed probe is recorded before the deadline ends.
+        CompletionService<ProbeResult> completion = new ExecutorCompletionService<>(pool);
         List<Target> submitted = new ArrayList<>();
-        List<Future<ProbeResult>> futures = new ArrayList<>();
-        int processed = 0;
+        Map<Future<ProbeResult>, Target> pending = new LinkedHashMap<>();
         try {
             for (Target target : targets) {
                 if (control != null && (control.isCancelled() || control.isExpired())
@@ -381,53 +385,62 @@ public final class DiscoveryService {
                     break;
                 }
                 try {
-                    futures.add(pool.submit(() -> probe(target, mode, control, runtime,
-                            deadlineNanos)));
+                    Future<ProbeResult> future = completion.submit(() -> probe(target, mode,
+                            control, runtime, deadlineNanos));
+                    pending.put(future, target);
                     submitted.add(target);
                 } catch (RejectedExecutionException e) {
                     break;
                 }
             }
-            while (processed < futures.size()) {
-                Target target = submitted.get(processed);
-                Future<ProbeResult> future = futures.get(processed);
+            Map<InetAddress, ProbeResult> completed = new LinkedHashMap<>();
+            while (!pending.isEmpty()) {
                 long remaining = deadlineNanos - System.nanoTime();
                 if (control != null && (control.isCancelled() || control.isExpired())
                         || remaining <= 0) {
                     break;
                 }
-                ProbeResult result;
+                Future<ProbeResult> future;
                 try {
-                    result = awaitProbe(future, control, deadlineNanos);
+                    // Bounded poll in nanosecond slices: re-check the lifecycle
+                    // and the deadline without accumulating per-future timeouts.
+                    future = completion.poll(Math.min(250_000_000L, remaining),
+                            TimeUnit.NANOSECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
+                }
+                if (future == null) {
+                    continue;
+                }
+                Target target = pending.remove(future);
+                ProbeResult result;
+                try {
+                    result = future.get();
                 } catch (ExecutionException e) {
                     future.cancel(true);
                     markUnchecked(target, unchecked, evidence,
                             "not checked: discovery error ("
                                     + (e.getCause() == null ? "unknown"
                                             : e.getCause().getClass().getSimpleName()) + ")");
-                    processed++;
                     continue;
                 } catch (CancellationException e) {
                     markUnchecked(target, unchecked, evidence,
                             "not checked: probe was cancelled");
-                    processed++;
                     continue;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
                 }
+                completed.put(target.address(), result);
+            }
+            // Assemble in target order so the reported order stays deterministic
+            // even though the results arrived in completion order.
+            for (Target target : targets) {
+                ProbeResult result = completed.get(target.address());
                 if (result == null) {
-                    // Cancelled or expired while waiting: stop now instead of
-                    // blocking until the probe happens to return.
-                    future.cancel(true);
-                    markUnchecked(target, unchecked, evidence, "not checked: "
-                            + (control != null && control.isCancelled()
-                                    ? "scan cancelled while the probe was pending"
-                                    : "discovery deadline reached while the probe was pending"));
-                    processed++;
                     continue;
                 }
-                processed++;
                 evidence.put(target.address(), result.evidence);
                 if (result.alive) {
                     alive.add(target.address());
@@ -438,8 +451,13 @@ public final class DiscoveryService {
                 }
             }
         } finally {
-            for (Future<ProbeResult> future : futures) {
+            for (Future<ProbeResult> future : pending.keySet()) {
                 future.cancel(true);
+            }
+            // Drain the queue so a future that completed between the last poll
+            // and the shutdown is not lost.
+            while (completion.poll() != null) {
+                // Cancelled results are ignored; their targets are unchecked.
             }
             // Bounded shutdown: no worker may keep probing after the terminal
             // state or the deadline, and the caller is never blocked for long.
@@ -462,47 +480,18 @@ public final class DiscoveryService {
         String stopped = control != null && control.isCancelled() ? "scan cancelled"
                 : Thread.currentThread().isInterrupted() ? "discovery interrupted"
                 : "discovery deadline reached";
-        for (int i = processed; i < submitted.size(); i++) {
-            markUnchecked(submitted.get(i), unchecked, evidence,
-                    "not checked: host discovery stopped before this target (" + stopped + ")");
+        for (Target target : submitted) {
+            if (!alive.contains(target.address()) && !unchecked.contains(target.address())
+                    && !evidence.containsKey(target.address())) {
+                markUnchecked(target, unchecked, evidence,
+                        "not checked: host discovery stopped before this target (" + stopped + ")");
+            }
         }
         if (mode == DiscoveryMode.PING) {
             limitations.add("ICMP echo may be filtered; TCP probes cover common ports only");
             limitations.add("Use --no-ping to scan unresponsive targets anyway");
         }
         return assemble(targets, alive, unchecked, evidence, limitations);
-    }
-
-    /**
-     * Waits for one probe in bounded slices and re-checks cancellation and the
-     * deadline between them. A cancelled or expired scan therefore stops
-     * promptly instead of blocking on a future until the probe returns; the
-     * slices are not a new per-probe budget, because one coherent deadline is
-     * still computed for the whole phase.
-     *
-     * @return the probe result, or {@code null} when the lifecycle became
-     *         terminal
-     */
-    private static ProbeResult awaitProbe(Future<ProbeResult> future, ScanControl control,
-                                           long deadlineNanos)
-            throws InterruptedException, ExecutionException, CancellationException {
-        while (true) {
-            if (control != null && (control.isCancelled() || control.isExpired())) {
-                return null;
-            }
-            long remainingNanos = deadlineNanos - System.nanoTime();
-            if (remainingNanos <= 0) {
-                return null;
-            }
-            try {
-                // Exact nanosecond slices: rounding the slice down to whole
-                // milliseconds could return before the deadline was reached.
-                return future.get(Math.min(250_000_000L, remainingNanos),
-                        TimeUnit.NANOSECONDS);
-            } catch (TimeoutException e) {
-                // Short slice elapsed: re-check the lifecycle and the deadline.
-            }
-        }
     }
 
     private ProbeResult probe(Target target, DiscoveryMode mode, ScanControl control,
@@ -581,10 +570,20 @@ public final class DiscoveryService {
             }
         }
 
-        // A deadline, cancellation or budget exhaustion racing with the last
-        // probe must not turn an unattempted check into a definitive negative.
-        String finalInterruption = interruptionReason(control, runtime, deadlineNanos,
-                "after the last discovery probe");
+        // A deadline or cancellation racing with the last probe must not turn an
+        // unattempted check into a definitive negative. Budget exhaustion is not
+        // considered here: the loop above already returned as unchecked when a
+        // probe could not be started, and a probe that did complete keeps its
+        // result even when it consumed the last operation of the budget.
+        String finalInterruption;
+        if (control != null && control.isCancelled()) {
+            finalInterruption = "not checked: scan cancelled after the last discovery probe";
+        } else if ((control != null && control.isExpired())
+                || System.nanoTime() >= deadlineNanos) {
+            finalInterruption = "not checked: discovery deadline reached after the last discovery probe";
+        } else {
+            finalInterruption = null;
+        }
         if (finalInterruption != null) {
             return new ProbeResult(address, false, false, combine(evidence, finalInterruption));
         }

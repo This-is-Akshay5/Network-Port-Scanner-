@@ -1,5 +1,7 @@
 package com.nps.models;
 
+import java.util.Locale;
+
 /**
  * Centralized port state model. A state is always interpreted in the context of
  * the scan technique that produced it; see {@link ScanTechnique#classifyExplain}.
@@ -51,10 +53,10 @@ public enum PortState {
         if (raw == null) {
             throw new IllegalArgumentException("state is required");
         }
-        String normalized = raw.trim().toLowerCase().replace('|', '_').replace('-', '_');
+        String normalized = raw.trim().toLowerCase(Locale.ROOT).replace('|', '_').replace('-', '_');
         for (PortState state : values()) {
-            String candidate = state.name().toLowerCase();
-            String label = state.label.toLowerCase().replace('|', '_').replace('-', '_');
+            String candidate = state.name().toLowerCase(Locale.ROOT);
+            String label = state.label.toLowerCase(Locale.ROOT).replace('|', '_').replace('-', '_');
             if (candidate.equals(normalized) || label.equals(normalized)
                     || candidate.replace("_", "").equals(normalized.replace("_", ""))) {
                 return state;

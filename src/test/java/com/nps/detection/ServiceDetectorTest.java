@@ -103,12 +103,14 @@ class ServiceDetectorTest {
     }
 
     @Test
-    void detectsPostgresSslRequestResponse() throws Exception {
+    void singleSslRequestAnswerIsNotHighConfidence() throws Exception {
+        // One 'N' byte alone is not protocol proof: a genuine server must also
+        // answer a follow-up startup packet with an ErrorResponse.
         try (var server = TestServers.responseServer(5432, new byte[]{'N'})) {
             ServiceDetector.Detection detection = detector.detect(loopback(), 5432,
                     Protocol.TCP, PortState.OPEN);
             assertEquals("postgresql", detection.service().name());
-            assertEquals(Confidence.HIGH, detection.service().confidence());
+            assertEquals(Confidence.LOW, detection.service().confidence(), detection.evidence());
             assertTrue(detection.evidence().contains("SSLRequest"));
         } catch (BindException e) {
             Assumptions.abort("port 5432 is already in use");

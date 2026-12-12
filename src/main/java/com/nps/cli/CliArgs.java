@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -53,7 +54,7 @@ public final class CliArgs {
         String command = "interactive";
         int index = 0;
         if (!tokens.isEmpty() && !tokens.get(0).startsWith("-")) {
-            String candidate = tokens.get(0).toLowerCase();
+            String candidate = tokens.get(0).toLowerCase(Locale.ROOT);
             if (!COMMANDS.contains(candidate)) {
                 throw new UsageException("unknown command: " + tokens.get(0)
                         + " (try 'nps --help')");
@@ -83,7 +84,7 @@ public final class CliArgs {
                 } else {
                     name = body;
                 }
-                name = name.toLowerCase();
+                name = name.toLowerCase(Locale.ROOT);
                 if (FLAG_OPTIONS.contains(name)) {
                     if (inline != null) {
                         throw new UsageException("option --" + name + " does not take a value");
@@ -204,6 +205,9 @@ public final class CliArgs {
         if (raw == null) {
             return fallback;
         }
+        if (!isAsciiInteger(raw.trim())) {
+            throw new UsageException("--" + name + " expects an integer, got: " + raw);
+        }
         try {
             return Integer.parseInt(raw.trim());
         } catch (NumberFormatException e) {
@@ -216,10 +220,33 @@ public final class CliArgs {
         if (raw == null) {
             return fallback;
         }
+        if (!isAsciiInteger(raw.trim())) {
+            throw new UsageException("--" + name + " expects a number, got: " + raw);
+        }
         try {
             return Long.parseLong(raw.trim());
         } catch (NumberFormatException e) {
             throw new UsageException("--" + name + " expects a number, got: " + raw);
         }
+    }
+
+    /**
+     * Numeric option values must use ASCII digits. Java also accepts non-ASCII
+     * digits (for example Arabic-Indic) which would make the CLI ambiguous.
+     */
+    static boolean isAsciiInteger(String value) {
+        if (value.isEmpty()) {
+            return false;
+        }
+        for (int index = 0; index < value.length(); index++) {
+            char c = value.charAt(index);
+            if (index == 0 && (c == '+' || c == '-')) {
+                continue;
+            }
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 }

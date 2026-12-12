@@ -184,7 +184,8 @@ public final class Cidr {
                 throw new IllegalArgumentException("invalid IPv4 address: " + text);
             }
             for (int c = 0; c < part.length(); c++) {
-                if (!Character.isDigit(part.charAt(c))) {
+                char digit = part.charAt(c);
+                if (digit < '0' || digit > '9') {
                     throw new IllegalArgumentException("invalid IPv4 address: " + text);
                 }
             }
@@ -209,6 +210,15 @@ public final class Cidr {
         if (host.indexOf('%') >= 0) {
             throw new IllegalArgumentException(
                     "an IPv6 zone identifier is not valid in a CIDR block or literal: " + text);
+        }
+        for (int index = 0; index < host.length(); index++) {
+            char c = host.charAt(index);
+            boolean allowed = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F') || c == ':' || c == '.';
+            if (!allowed) {
+                // Never let a host name reach a name lookup through a CIDR block.
+                throw new IllegalArgumentException("invalid IPv6 address: " + text);
+            }
         }
         try {
             InetAddress address = InetAddress.getByName(host);
