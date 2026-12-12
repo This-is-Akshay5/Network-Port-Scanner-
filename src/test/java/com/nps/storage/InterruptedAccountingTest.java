@@ -11,6 +11,7 @@ import com.nps.models.ScanStatus;
 import com.nps.models.ScanTechnique;
 import com.nps.models.ServiceInfo;
 import com.nps.models.Target;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -33,14 +34,54 @@ class InterruptedAccountingTest {
     Path temp;
 
     private ScanRepository repository;
+    private Database database;
     private Target target;
 
     @BeforeEach
     void setUp() throws Exception {
-        Database database = new Database(temp.resolve("nps.db"));
+        database = new Database(temp.resolve("nps.db"));
         database.migrate();
         repository = new ScanRepository(database);
         target = Target.of(InetAddress.getByName("127.0.0.1"));
+    }
+
+    /**
+     * Releases the scan lease and then closes the SQLite connection. The
+     * repository owns an active lease but not the {@link Database} it was built
+     * with, so closing only the repository leaves {@code nps.db}, {@code -wal} and
+     * {@code -shm} open. Windows then cannot delete the temporary directory.
+     *
+     * <p>Both steps are safe when the test already closed things: the repository
+     * close is a no-op without an active lease, the lease close is a no-op when
+     * closed, and {@link Database#close()} is idempotent. A failing close must not
+     * hide the test result, so each failure is attached instead of thrown.
+     */
+    @AfterEach
+    void tearDown() {
+        RuntimeException failure = null;
+        if (repository != null) {
+            try {
+                repository.close();
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+            repository = null;
+        }
+        if (database != null) {
+            try {
+                database.close();
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+            database = null;
+        }
+        if (failure != null) {
+            throw failure;
+        }
     }
 
     private ScanRequest request() {
