@@ -155,6 +155,11 @@ public final class Database implements AutoCloseable {
         } catch (IOException e) {
             throw new StorageException("cannot create database directory: " + e.getMessage(), e);
         }
+        try {
+            Class.forName("org.sqlite.JDBC");
+        } catch (ClassNotFoundException e) {
+            throw new StorageException("SQLite JDBC driver is unavailable", e);
+        }
         Connection opened = null;
         try {
             opened = DriverManager.getConnection("jdbc:sqlite:" + this.path);

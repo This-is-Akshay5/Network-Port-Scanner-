@@ -31,7 +31,7 @@ class GenericTlsDetectionTest {
                 "dns:localhost,ip:127.0.0.1", 3650, null);
         try (SSLServerSocket server = TestServers.tlsServer(keystore, TlsFixtures.PASSWORD)) {
             Target target = new Target("localhost", "localhost",
-                    InetAddress.getByName("127.0.0.1"));
+                 server.getInetAddress());
             ServiceDetector.Detection detection = DETECTOR.detect(target, server.getLocalPort(),
                     Protocol.TCP, PortState.OPEN);
             assertTrue(detection.service().known(), detection.evidence());
