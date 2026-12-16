@@ -25,6 +25,7 @@ import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -78,8 +79,8 @@ class ScanEngineTest {
         try {
             ScanLease lease = repository.open(request(ports, true));
         long scanId = lease.scanId();
-            List<ScanResult> displayed = new ArrayList<>();
-            List<ScanProgress> progress = new ArrayList<>();
+            List<ScanResult> displayed = new CopyOnWriteArrayList<>();
+            List<ScanProgress> progress = new CopyOnWriteArrayList<>();
             AtomicBoolean started = new AtomicBoolean();
             ScanListener listener = new ScanListener() {
                 @Override
